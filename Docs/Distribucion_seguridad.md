@@ -1,4 +1,4 @@
-# Punto 9: Arquitectura de Microservicios, Estrategia de Distribución y Seguridad RBAC
+# Arquitectura de Microservicios, Estrategia de Distribución y Seguridad RBAC
 
 **Proyecto final de Bases de Datos — Diseño e implementación de una arquitectura de datos basada en microservicios**
 
@@ -32,7 +32,6 @@ Las cuatro sedes registradas en el sistema, que son también las **claves de par
 
 En el particionamiento declarativo, la **tabla madre** no almacena filas: define la estructura y la clave de partición (`PARTITION BY LIST (id_sede)`), y cada **partición** es una tabla física independiente que guarda únicamente las filas de su sede. Para la aplicación, la tabla madre sigue siendo una sola relación lógica; PostgreSQL se encarga de enrutar cada fila a su partición.
 
-> **Regla de PostgreSQL que condiciona el diseño:** toda clave primaria o restricción `UNIQUE` de una tabla particionada **debe incluir la columna de partición**. Por eso las claves primarias de las dos tablas madre incluyen `id_sede`.
 
 ### 1.1. Microservicio de Inventarios (`inventarios_db`)
 
@@ -228,16 +227,6 @@ cur.execute(
 )
 ```
 
-#### Buenas prácticas para la API
-
-| Práctica | Motivo |
-|---|---|
-| Incluir `id_sede` en el `WHERE` de todo `SELECT`, `UPDATE` y `DELETE` | Sin ese filtro no hay poda y el motor recorre las 5 particiones. |
-| No apuntar directamente a `inventarios_sede_*` ni `pedidos_venta_sede_*` | Acopla la API a detalles físicos; si se agrega una sede, el código no debería cambiar. |
-| Usar siempre consultas parametrizadas | Evita inyección SQL y permite la poda en ejecución. |
-| No modificar el `id_sede` de una fila existente | Obligaría a PostgreSQL a moverla de una partición a otra. |
-| Monitorear la partición `DEFAULT` (`SELECT count(*) FROM inventarios.inventarios_sede_default;`) | Si tiene filas, hay registros de una sede no mapeada que requieren atención. |
-
 #### Alta de una nueva sede
 
 1. Registrar la sede en `organizacion.sedes` (microservicio `organizacion`).
@@ -271,14 +260,6 @@ El script crea **2 usuarios por cada base de datos** (12 en total):
 **Cómo ejecutar el script.** Como cada base de datos reside en un servidor de Azure distinto, los usuarios (roles) son propios de cada servidor: `user_pg_fdw` se crea una vez en cada uno de los 6 servidores, con credenciales independientes. Además, `GRANT USAGE ON SCHEMA` y `GRANT ... ON ALL TABLES` solo afectan a la base de datos a la que se está conectado. Por eso cada sección del script debe ejecutarse conectado al servidor y a la base de datos indicados en su encabezado, con el usuario administrador del servidor. Si se usa `psql`, puede descomentarse la línea `\c` de cada sección (reemplazando `<ADMIN>`) para cambiar de servidor dentro del mismo archivo. El script debe ejecutarse **después** de crear las tablas (DDL), porque `ON ALL TABLES` solo cubre las tablas existentes en ese momento.
 
 ```sql
--- =============================================================================
--- CONTROL DE ACCESOS · USUARIOS Y PERMISOS · 6 MICROSERVICIOS (12 USUARIOS)
--- Ejecutar cada sección conectado al servidor y a la base de datos indicados,
--- con el usuario administrador del servidor Azure PostgreSQL flexible server.
--- Las contraseñas son de PRUEBA: en un entorno real se gestionan con un
--- gestor de secretos (por ejemplo, Azure Key Vault) y no se versionan.
--- =============================================================================
-
 
 -- =============================================================================
 -- 1. MICROSERVICIO: CATÁLOGO
@@ -437,12 +418,3 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA identidad TO user_i
 GRANT SELECT, UPDATE                 ON ALL TABLES IN SCHEMA identidad TO user_pg_fdw;     -- RU
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA identidad TO user_identidad;                        -- Secuencias del propietario
 ```
-
-### Consideraciones de seguridad y operación
-
-- **Prerrequisitos:** los esquemas `compras`, `inventarios` y `ventas` deben existir y contener las tablas de su microservicio antes de ejecutar los `GRANT`.
-- **Tablas y particiones nuevas:** `GRANT ... ON ALL TABLES` solo cubre las tablas existentes. Cuando se cree una partición o una tabla nueva (por ejemplo, al dar de alta una sede), debe repetirse el `GRANT` sobre ella o configurarse `ALTER DEFAULT PRIVILEGES` para el usuario que crea los objetos.
-- **Uso de `user_pg_fdw`:** es el usuario que la capa `reportes` utiliza en el `USER MAPPING` de `postgres_fdw` para consultar cada servidor. En Azure Database for PostgreSQL flexible server, la extensión `postgres_fdw` debe habilitarse previamente en el parámetro de servidor `azure.extensions`.
-- **`DELETE` y eliminación lógica:** el usuario propietario recibe `DELETE` por requerimiento, pero la regla de negocio institucional establece que ninguna entidad operativa se destruye físicamente y que la baja se hace con `estado = 'INACTIVO'`. Esa regla debe aplicarse en la capa de API.
-- **Datos sensibles en `identidad`:** con `SELECT` sobre todo el esquema, `user_pg_fdw` puede leer `usuarios.password_hash`. Si la capa `reportes` no lo necesita, conviene restringirlo con privilegios por columna.
-- **Contraseñas:** las del script son de prueba. Antes de publicar este documento o de pasar a un entorno real, deben reemplazarse por secretos gestionados fuera del repositorio.
