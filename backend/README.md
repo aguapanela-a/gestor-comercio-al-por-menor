@@ -66,7 +66,7 @@ rutas públicas son las de salud y `POST /auth/login`.
 | Organización | CRUD protegido de `/sedes` y `/warehouses` (DELETE inactiva). Los listados aceptan filtros y paginación. |
 | Compras | CRUD protegido de `/suppliers`; lectura de `/product-suppliers`, `/purchase-orders` y `/receipts`; `POST /purchase-orders`, recepción acumulada en `POST /receipts/purchase-orders/{id_orden_compra}` y cancelación de órdenes pendientes. |
 | Inventarios | Lectura de `/stock`, alertas en `/stock/alerts`, actualización de mínimos, ajuste absoluto en `POST /stock/adjustments`, creación/consulta de `/transfers`, despacho, recepción acumulada y cancelación de transferencias solicitadas. |
-| Ventas | CRUD protegido de `/customers` (DELETE inactiva); creación y consulta de `/orders` y sus detalles; registro de pagos, consulta de `/orders/{id_pedido}/balance`, y solicitud, consulta, aprobación y rechazo de devoluciones. Los pedidos se consultan desde sus cuatro fragmentos operativos. |
+| Ventas | CRUD protegido de `/customers` (DELETE inactiva); creación y consulta de `/orders` y sus detalles; registro de pagos, consulta de `/orders/{id_pedido}/balance`, y solicitud, consulta, aprobación y rechazo de devoluciones. El ruteo distribuye los pedidos por sede y las consultas globales recorren los fragmentos configurados. |
 
 Los filtros de listados admiten paginación con `limit` entre 1 y 100 y `offset`
 entre 0 y 100000. Los detalles individuales responden 404 cuando el recurso no
@@ -118,22 +118,105 @@ usuario. Las URLs se configuran con `IDENTIDAD_SERVICE_URL`,
 
 Las escrituras dentro de cada servicio son transaccionales. El despacho bloquea
 la transferencia y las existencias antes de descontar; la recepción de una
-transferencia y la recepción de una orden aceptan cantidades acumuladas, por lo
-que reenviar el mismo total no repite el movimiento. Los ajustes de stock fijan
-una existencia objetivo, no aplican un delta. Las operaciones de escritura
-limitan el bloqueo de filas a 3 segundos y cada sentencia a 15 segundos; las
-llamadas HTTP a servicios propietarios usan `SERVICE_HTTP_TIMEOUT_SECONDS`.
+transferencia y la recepción de una orden aceptan cantidades acumuladas. Los
+ajustes de stock fijan una existencia objetivo, no aplican un delta. Las
+operaciones de escritura limitan el bloqueo de filas a 3 segundos y cada
+sentencia a 15 segundos; las llamadas HTTP usan
+`SERVICE_HTTP_TIMEOUT_SECONDS`.
 
-El esquema no contiene claves de idempotencia ni un diario de movimientos. Por
-eso, la creación de pedidos/órdenes, pagos y solicitudes de devolución puede
-duplicarse si el cliente reintenta una petición cuyo resultado quedó ambiguo.
-No se declara idempotencia durable para esas escrituras. Tampoco existe una
-transacción atómica entre servicios: Compras registra recepciones localmente
-pero no actualiza Inventarios; Ventas consulta existencias al crear un pedido,
-pero no las reserva/descuenta; aprobar una devolución tampoco repone stock.
-Garantizar esos efectos cruzados requiere persistencia de operaciones/reintentos
-o un mecanismo de reserva compartido, que no existe en el esquema actual.
+El pago que completa un pedido solicita el despacho a Inventarios; aprobar una
+devolución reintegra los productos en buen estado. Crear un pedido verifica el
+stock, pero no lo reserva: el descuento ocurre al completar el pago. Compras
+registra la recepción y sus detalles, pero no actualiza automáticamente
+Inventarios. En la demostración, el stock recibido se ajustó después mediante
+`POST /stock/adjustments`; esta reconciliación manual no es una transacción
+atómica con la recepción de Compras.
 
-Inventarios no tiene una tabla de movimientos: el historial consultable se
-limita a transferencias, y los ajustes solo actualizan la existencia actual.
-Reportes permanece fuera del alcance y no se modificó.
+No hay transacción distribuida entre servicios ni una clave idempotente durable
+para todas las escrituras. Un fallo entre servicios puede requerir reconciliar
+los registros; los clientes no deben reintentar a ciegas una escritura cuyo
+resultado sea ambiguo. Inventarios no tiene un diario de movimientos: los
+ajustes fijan la existencia actual, mientras que las transferencias, despachos
+de ventas y devoluciones conservan sus propios registros. Los reportes globales
+y por sede usan las vistas distribuidas configuradas en `reportes_db`.
+
+## RBAC por sede
+
+El backend incorpora autorización basada en los roles y el `id_sede` incluidos
+por el servicio de Identidad en el JWT. Los endpoints validan la sede autenticada
+antes de consultar o modificar empleados, usuarios, almacenes, inventarios,
+pedidos y vistas de reportes. Los parámetros `id_sede` enviados por el cliente
+no sustituyen la sede de la identidad.
+
+Roles preparados en `006_rbac_sede_permissions.sql`:
+
+| Rol | Alcance |
+| --- | --- |
+| administrador_general | Todas las sedes y configuración global |
+| administrador_sede | Únicamente la sede asignada |
+| encargado_almacen | Inventario y transferencias de almacenes autorizados |
+| empleado_compras | Compras de la sede asignada |
+| empleado_ventas | Ventas de la sede asignada |
+| empleado_consulta | Solo lectura de información autorizada |
+
+`empleado_compras` y `empleado_ventas` también tienen lectura de empleados de su
+propia sede para que los servicios puedan validar al creador de una operación.
+`011_site_employee_lookup_for_operations.sql` incorpora esa concesión en
+instalaciones existentes; `006_rbac_sede_permissions.sql` la incluye en
+instalaciones nuevas.
+
+En la instancia de demostración Azure se aplicaron `006`, `007`, `008`, `010` y
+`011`. `009_register_legacy_warehouses.sql` ya estaba aplicado y no se volvió a
+ejecutar. Las cinco bodegas legadas 101–105 continúan registradas e inactivas;
+sus cinco saldos de inventario se conservaron. Los respaldos se guardan fuera
+del repositorio; el volcado actual de Identidad se verificó con `pg_restore`,
+pero no se probó una restauración en otro servidor.
+
+## Inicio de sesión para la demostración
+
+Las contraseñas aleatorias, únicas por cuenta, se guardan en el archivo local
+protegido `demo-credentials.json`, fuera del repositorio. No copiar ese archivo
+ni las contraseñas a Git. El usuario general es `demo.general`. Para las sedes,
+los usuarios siguen `demo.s<ID>.<rol>`:
+
+| Sede | Nombre | Sufijos de usuario |
+| ---: | --- | --- |
+| 1 | Norte / Bogotá | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 2 | Sur / Cali | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 3 | Centro / Medellín | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 4 | Distribución | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 6 | Catatumbo | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 7 | Occidente / Pereira | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 8 | Oriente / Bucaramanga | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+
+Ejemplo para obtener un JWT (reemplace la contraseña por la del archivo local):
+
+```http
+POST http://127.0.0.1:8001/auth/login
+Content-Type: application/json
+
+{"nombre_usuario":"demo.s8.sales","password":"<contraseña-local>"}
+```
+
+Envíe el `access_token` devuelto como `Authorization: Bearer <token>` a los
+servicios. Cada administrador y empleado conserva el alcance de su sede; solo
+`administrador_general` puede consultar reportes globales.
+
+## Datos y flujos verificados en la demostración
+
+- 99 productos activos, 12 categorías activas y 11 proveedores activos (12
+  proveedores registrados).
+- 16 almacenes activos en las siete sedes, con 320 saldos de demostración
+  distribuidos. Hay además un saldo previo en el almacén 4: en total son 321
+  registros de inventario activos, con 16 agotados, 44 bajo el mínimo y 261
+  suficientes en la última comprobación.
+- Se crearon órdenes de compra pendientes, parcialmente recibidas y completas;
+  transferencias solicitadas, despachadas y recibidas; pedidos de venta
+  pendientes y completados; pagos parciales y completos; y devoluciones
+  pendientes, aprobadas y rechazadas.
+- El reporte corporativo devuelve las sedes 1, 2, 3, 4, 6, 7 y 8. Los reportes
+  de usuarios de las sedes 1 y 8 quedaron limitados a su propia sede.
+- Las pruebas funcionales confirmaron que un usuario de Norte recibe 403 al
+  consultar o crear operaciones para Sur.
+- No se eliminaron bodegas ni eventos de auditoría. Los registros de auditoría
+  generados por las operaciones de demostración se conservaron.

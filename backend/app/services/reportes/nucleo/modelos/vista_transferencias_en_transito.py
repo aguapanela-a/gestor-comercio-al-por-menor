@@ -16,3 +16,5 @@ class VistaTransferenciasEnTransito(ViewModel):
     id_producto: int
     producto: str
     cantidad_enviada: int
+    id_sede_origen: int
+    id_sede_destino: int

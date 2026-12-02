@@ -83,7 +83,7 @@ class OrderItemInput(BaseModel):
 
 
 class OrderCreate(SalesInput):
-    id_sede: int = Field(ge=1, le=4)
+    id_sede: int = Field(gt=0)
     id_almacen: int = Field(gt=0)
     id_cliente: int = Field(gt=0)
     id_empleado: int = Field(gt=0)

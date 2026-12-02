@@ -83,12 +83,21 @@ class UserUpdate(IdentityInput):
     estado: IdentityState | None = None
 
 
+class UserRoleUpdate(IdentityInput):
+    role_code: str = Field(min_length=1, max_length=80)
+
+
 class IdentityUserResponse(BaseModel):
     id_usuario: int
     id_empleado: int
     nombre_usuario: str
     estado: IdentityState
     fecha_creacion: datetime
+
+
+class UserRoleResponse(BaseModel):
+    id_usuario: int
+    role_code: str
 
 
 class PasswordChangeRequest(IdentityInput):
@@ -122,7 +131,7 @@ class AccessAuditResponse(BaseModel):
         if isinstance(value, str):
             value = json.loads(value)
         if not isinstance(value, dict):
-            raise ValueError("Los detalles de auditorÃ­a deben ser un objeto JSON")
+            raise ValueError("Los detalles de auditoría deben ser un objeto JSON")
         return value
 
     @field_serializer("fecha_hora")
@@ -142,6 +151,8 @@ __all__ = [
     "LoginResponse",
     "PasswordChangeRequest",
     "UserCreate",
+    "UserRoleResponse",
+    "UserRoleUpdate",
     "UserResponse",
     "UserUpdate",
 ]

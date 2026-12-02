@@ -1,4 +1,4 @@
-# Arquitectura de Microservicios, Estrategia de Distribución y Seguridad RBAC
+# Punto 9: Arquitectura de Microservicios, Estrategia de Distribución y Seguridad RBAC
 
 **Proyecto final de Bases de Datos — Diseño e implementación de una arquitectura de datos basada en microservicios**
 
@@ -32,6 +32,7 @@ Las cuatro sedes registradas en el sistema, que son también las **claves de par
 
 En el particionamiento declarativo, la **tabla madre** no almacena filas: define la estructura y la clave de partición (`PARTITION BY LIST (id_sede)`), y cada **partición** es una tabla física independiente que guarda únicamente las filas de su sede. Para la aplicación, la tabla madre sigue siendo una sola relación lógica; PostgreSQL se encarga de enrutar cada fila a su partición.
 
+> **Regla de PostgreSQL que condiciona el diseño:** toda clave primaria o restricción `UNIQUE` de una tabla particionada **debe incluir la columna de partición**. Por eso las claves primarias de las dos tablas madre incluyen `id_sede`.
 
 ### 1.1. Microservicio de Inventarios (`inventarios_db`)
 
@@ -158,6 +159,8 @@ CREATE TABLE ventas.detalle_pedido (
 
 La regla general para cualquier API (Spring Boot, Node o Python) es **trabajar siempre contra la tabla madre** (`inventarios.inventarios`, `ventas.pedidos_venta`) y nunca contra las particiones. El enrutamiento y la selección de fragmentos son responsabilidad del motor, no de la aplicación.
 
+La API actual de Ventas utiliza `ventas.pedidos_venta` para crear, listar, bloquear y actualizar pedidos; no selecciona manualmente las cuatro particiones históricas. Las nuevas sedes (incluidas las sedes 6 y 7) se enrutan por PostgreSQL a `DEFAULT` mientras no exista una partición dedicada. Los detalles del pedido conservan `id_sede`; pagos y devoluciones validan el alcance contra la sede del pedido. Los reportes FDW consultan la tabla madre y por eso no deben limitarse a las cuatro tablas antiguas.
+
 #### Escritura / Inserción
 
 1. La API determina el `id_sede` del registro. Lo recomendable es tomarlo del contexto autenticado del empleado (su sede en `identidad.empleados`) y no del cuerpo de la petición, para que un cliente no pueda escribir en la sede de otro.
@@ -227,11 +230,25 @@ cur.execute(
 )
 ```
 
+#### Buenas prácticas para la API
+
+| Práctica | Motivo |
+|---|---|
+| Incluir `id_sede` en el `WHERE` de todo `SELECT`, `UPDATE` y `DELETE` | Sin ese filtro no hay poda y el motor recorre las 5 particiones. |
+| No apuntar directamente a `inventarios_sede_*` ni `pedidos_venta_sede_*` | Acopla la API a detalles físicos; si se agrega una sede, el código no debería cambiar. |
+| Usar siempre consultas parametrizadas | Evita inyección SQL y permite la poda en ejecución. |
+| No modificar el `id_sede` de una fila existente | Obligaría a PostgreSQL a moverla de una partición a otra. |
+| Monitorear la partición `DEFAULT` (`SELECT count(*) FROM inventarios.inventarios_sede_default;`) | Si tiene filas, hay registros de una sede no mapeada que requieren atención. |
+
 #### Alta de una nueva sede
 
 1. Registrar la sede en `organizacion.sedes` (microservicio `organizacion`).
 2. Si ya hay filas de ese `id_sede` en la partición `DEFAULT`, moverlas fuera antes de continuar: PostgreSQL verifica que `DEFAULT` no contenga filas que pertenezcan a la nueva partición y, si las hay, rechaza la creación.
 3. Crear la partición con `CREATE TABLE ... PARTITION OF ... FOR VALUES IN (n)` en `inventarios` y en `pedidos_venta`, reinsertar las filas movidas y otorgar los permisos de la Sección 2 sobre las nuevas tablas.
+
+### Referencias heredadas de almacenes en Inventarios
+
+La migración pendiente `backend/migrations/009_register_legacy_warehouses.sql` registra como almacenes inactivos los identificadores 101–105 que aparecen en saldos de Inventarios, conservando el `id_sede` observado en esos registros. No mueve ni elimina saldos, transferencias ni auditoría; bloquea si las sedes esperadas no existen o un identificador ya pertenece a otro almacén. El tipo `principal` es un valor técnico permitido por el esquema y no afirma que el almacén esté operativo. Revisar la correspondencia funcional antes de aplicarla. No se ha ejecutado.
 
 #### Relación con la capa `reportes`
 
@@ -260,6 +277,14 @@ El script crea **2 usuarios por cada base de datos** (12 en total):
 **Cómo ejecutar el script.** Como cada base de datos reside en un servidor de Azure distinto, los usuarios (roles) son propios de cada servidor: `user_pg_fdw` se crea una vez en cada uno de los 6 servidores, con credenciales independientes. Además, `GRANT USAGE ON SCHEMA` y `GRANT ... ON ALL TABLES` solo afectan a la base de datos a la que se está conectado. Por eso cada sección del script debe ejecutarse conectado al servidor y a la base de datos indicados en su encabezado, con el usuario administrador del servidor. Si se usa `psql`, puede descomentarse la línea `\c` de cada sección (reemplazando `<ADMIN>`) para cambiar de servidor dentro del mismo archivo. El script debe ejecutarse **después** de crear las tablas (DDL), porque `ON ALL TABLES` solo cubre las tablas existentes en ese momento.
 
 ```sql
+-- =============================================================================
+-- CONTROL DE ACCESOS — USUARIOS Y PERMISOS — 6 MICROSERVICIOS (12 USUARIOS)
+-- Ejecutar cada sección conectado al servidor y a la base de datos indicados,
+-- con el usuario administrador del servidor Azure PostgreSQL flexible server.
+-- Las contraseñas son de PRUEBA: en un entorno real se gestionan con un
+-- gestor de secretos (por ejemplo, Azure Key Vault) y no se versionan.
+-- =============================================================================
+
 
 -- =============================================================================
 -- 1. MICROSERVICIO: CATÁLOGO
@@ -270,8 +295,8 @@ El script crea **2 usuarios por cada base de datos** (12 en total):
 -- \c "host=catalogo-db-server.postgres.database.azure.com port=5432 dbname=catalogo_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_catalogo WITH PASSWORD 'Ctl_Own#2026!aK9';
-CREATE USER user_pg_fdw   WITH PASSWORD 'Ctl_Fdw#2026!mR4';
+CREATE USER user_catalogo WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw   WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE catalogo_db TO user_catalogo;
@@ -296,8 +321,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA catalogo TO user_catalogo;               
 -- \c "host=organizacion-db-server.postgres.database.azure.com port=5432 dbname=organizacion_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_organizacion WITH PASSWORD 'Org_Own#2026!bT7';
-CREATE USER user_pg_fdw       WITH PASSWORD 'Org_Fdw#2026!nS2';
+CREATE USER user_organizacion WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw       WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE organizacion_db TO user_organizacion;
@@ -322,8 +347,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA organizacion TO user_organizacion;       
 -- \c "host=compras-db-server.postgres.database.azure.com port=5432 dbname=compras_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_compras WITH PASSWORD 'Cmp_Own#2026!cW5';
-CREATE USER user_pg_fdw  WITH PASSWORD 'Cmp_Fdw#2026!pV8';
+CREATE USER user_compras WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw  WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE compras_db TO user_compras;
@@ -349,8 +374,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA compras TO user_compras;                 
 -- \c "host=inventarios-db-server.postgres.database.azure.com port=5432 dbname=inventarios_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_inventarios WITH PASSWORD 'Inv_Own#2026!dX3';
-CREATE USER user_pg_fdw      WITH PASSWORD 'Inv_Fdw#2026!qY6';
+CREATE USER user_inventarios WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw      WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE inventarios_db TO user_inventarios;
@@ -376,8 +401,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA inventarios TO user_inventarios;         
 -- \c "host=ventas-db-server.postgres.database.azure.com port=5432 dbname=ventas_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_ventas WITH PASSWORD 'Vta_Own#2026!eZ1';
-CREATE USER user_pg_fdw WITH PASSWORD 'Vta_Fdw#2026!rU4';
+CREATE USER user_ventas WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE ventas_db TO user_ventas;
@@ -402,8 +427,8 @@ GRANT USAGE ON ALL SEQUENCES IN SCHEMA ventas TO user_ventas;                   
 -- \c "host=identidad-db-server.postgres.database.azure.com port=5432 dbname=identidad_db user=<ADMIN> sslmode=require"
 
 -- Creación de usuarios
-CREATE USER user_identidad WITH PASSWORD 'Idn_Own#2026!fH8';
-CREATE USER user_pg_fdw    WITH PASSWORD 'Idn_Fdw#2026!sJ3';
+CREATE USER user_identidad WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
+CREATE USER user_pg_fdw    WITH PASSWORD '<CONFIGURE_IN_SECRET_MANAGER>';
 
 -- Permiso de conexión a la base de datos
 GRANT CONNECT ON DATABASE identidad_db TO user_identidad;
@@ -418,3 +443,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA identidad TO user_i
 GRANT SELECT, UPDATE                 ON ALL TABLES IN SCHEMA identidad TO user_pg_fdw;     -- RU
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA identidad TO user_identidad;                        -- Secuencias del propietario
 ```
+
+### Consideraciones de seguridad y operación
+
+Los valores de contraseña de los ejemplos están reemplazados por marcadores. No ejecute estos bloques hasta sustituirlos por valores obtenidos de un gestor de secretos; nunca los guarde en el repositorio.
+
+La API de Identidad emite `id_sede`, `roles` y `permissions` en los JWT. Cuando el claim `permissions` existe, sus permisos concedidos son autoritativos; los nombres de rol del código solo sirven para JWT sin ese claim y para compatibilidad temporal. Los JWT legacy firmados con sede, pero sin roles, quedan limitados a consultas por sede y no habilitan escrituras ni acceso global. Los clientes no pueden cambiar el alcance enviando otro `id_sede`: las operaciones contrastan el claim con la sede del recurso o del almacén.
+
+- **Prerrequisitos:** los esquemas `compras`, `inventarios` y `ventas` deben existir y contener las tablas de su microservicio antes de ejecutar los `GRANT`.
+- **Tablas y particiones nuevas:** `GRANT ... ON ALL TABLES` solo cubre las tablas existentes. Cuando se cree una partición o una tabla nueva (por ejemplo, al dar de alta una sede), debe repetirse el `GRANT` sobre ella o configurarse `ALTER DEFAULT PRIVILEGES` para el usuario que crea los objetos.
+- **Uso de `user_pg_fdw`:** es el usuario que la capa `reportes` utiliza en el `USER MAPPING` de `postgres_fdw` para consultar cada servidor. En Azure Database for PostgreSQL flexible server, la extensión `postgres_fdw` debe habilitarse previamente en el parámetro de servidor `azure.extensions`.
+- **`DELETE` y eliminación lógica:** el usuario propietario recibe `DELETE` por requerimiento, pero la regla de negocio institucional establece que ninguna entidad operativa se destruye físicamente y que la baja se hace con `estado = 'INACTIVO'`. Esa regla debe aplicarse en la capa de API.
+- **Datos sensibles en `identidad`:** con `SELECT` sobre todo el esquema, `user_pg_fdw` puede leer `usuarios.password_hash`. Si la capa `reportes` no lo necesita, conviene restringirlo con privilegios por columna.
+- **Contraseñas:** las del script son de prueba. Antes de publicar este documento o de pasar a un entorno real, deben reemplazarse por secretos gestionados fuera del repositorio.

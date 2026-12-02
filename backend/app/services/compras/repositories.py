@@ -339,6 +339,7 @@ def list_purchase_orders(
     *,
     id_proveedor: int | None,
     id_almacen_destino: int | None,
+    id_almacenes_destino: list[int] | None = None,
     id_empleado_creador: int | None,
     estado: str | None,
     limit: int,
@@ -355,6 +356,17 @@ def list_purchase_orders(
         if value is not None:
             conditions.append(f"{column} = :{column}")
             parameters[column] = value
+    if id_almacenes_destino is not None and id_almacen_destino is None:
+        if not id_almacenes_destino:
+            return []
+        placeholders: list[str] = []
+        for index, warehouse_id in enumerate(id_almacenes_destino):
+            parameter = f"warehouse_{index}"
+            placeholders.append(f":{parameter}")
+            parameters[parameter] = warehouse_id
+        conditions.append(
+            "id_almacen_destino IN (" + ", ".join(placeholders) + ")"
+        )
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     rows = db.execute(
         text(f"""
@@ -438,6 +450,7 @@ def list_receipts(
     db: Session,
     *,
     id_orden_compra: int | None,
+    id_almacenes_destino: list[int] | None = None,
     estado: str | None,
     limit: int,
     offset: int,
@@ -445,18 +458,34 @@ def list_receipts(
     conditions: list[str] = []
     parameters: dict[str, Any] = {"limit": limit, "offset": offset}
     if id_orden_compra is not None:
-        conditions.append("id_orden_compra = :id_orden_compra")
+        conditions.append("receipt.id_orden_compra = :id_orden_compra")
         parameters["id_orden_compra"] = id_orden_compra
+    if id_almacenes_destino is not None:
+        if not id_almacenes_destino:
+            return []
+        placeholders: list[str] = []
+        for index, warehouse_id in enumerate(id_almacenes_destino):
+            parameter = f"warehouse_{index}"
+            placeholders.append(f":{parameter}")
+            parameters[parameter] = warehouse_id
+        conditions.append(
+            "EXISTS (SELECT 1 FROM compras.ordenes_compra AS oc "
+            "WHERE oc.id_orden_compra = receipt.id_orden_compra "
+            "AND oc.id_almacen_destino IN ("
+            + ", ".join(placeholders)
+            + "))"
+        )
     if estado is not None:
-        conditions.append("estado = :estado")
+        conditions.append("receipt.estado = :estado")
         parameters["estado"] = estado
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     rows = db.execute(
         text(f"""
-            SELECT id_recepcion, id_orden_compra, fecha_recepcion, estado
-            FROM compras.recepciones_compra
+            SELECT receipt.id_recepcion, receipt.id_orden_compra,
+                   receipt.fecha_recepcion, receipt.estado
+            FROM compras.recepciones_compra AS receipt
             {where_clause}
-            ORDER BY fecha_recepcion DESC, id_recepcion DESC
+            ORDER BY receipt.fecha_recepcion DESC, receipt.id_recepcion DESC
             LIMIT :limit OFFSET :offset
         """),
         parameters,

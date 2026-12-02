@@ -45,7 +45,7 @@ class FakeDatabaseSession:
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "purchase-test-signing-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_purchase_endpoints_require_jwt(
@@ -156,3 +156,90 @@ def test_product_supplier_write_checks_catalog_service(
     assert calls == [("catalogo", "GET", "/products/4")]
     assert "ON CONFLICT (id_producto, id_proveedor)" in db.statements[2][0]
     assert db.commits == 1
+
+
+def test_purchase_order_listing_is_scoped_to_claimed_site(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "purchase-test-signing-key")
+    token = create_access_token(
+        {"sub": "1", "id_sede": 7, "roles": ["empleado_compras"]}
+    )
+    order = {
+        "id_orden_compra": 10,
+        "id_proveedor": 8,
+        "id_almacen_destino": 70,
+        "id_empleado_creador": 3,
+        "fecha_orden": "2026-01-01T10:00:00",
+        "fecha_estimada": "2026-01-05",
+        "estado": "pendiente",
+    }
+    db = FakeDatabaseSession(FakeResult([order]))
+    monkeypatch.setitem(app.dependency_overrides, get_compras_db, lambda: db)
+    monkeypatch.setattr(
+        "app.services.compras.site_scope.request_service",
+        lambda *_args, **_kwargs: [
+            {"id_almacen": 70, "id_sede": 7, "estado": "activo"}
+        ],
+    )
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/purchase-orders",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()[0]["id_almacen_destino"] == 70
+    query, parameters = db.statements[0]
+    assert "id_almacen_destino IN (:warehouse_0)" in query
+    assert parameters["warehouse_0"] == 70
+
+
+def test_purchase_order_creation_rejects_another_site_warehouse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "purchase-test-signing-key")
+    token = create_access_token(
+        {"sub": "1", "id_sede": 7, "roles": ["empleado_compras"]}
+    )
+    supplier = {
+        "id_proveedor": 8,
+        "estado": "activo",
+    }
+    db = FakeDatabaseSession(FakeResult(), FakeResult(), FakeResult([supplier]))
+    monkeypatch.setitem(app.dependency_overrides, get_compras_db, lambda: db)
+    remote_calls = []
+
+    def fake_request(service, _method, path, **_kwargs):
+        remote_calls.append((service, path))
+        return {
+            "id_almacen": 60,
+            "id_sede": 6,
+            "estado": "activo",
+        }
+
+    monkeypatch.setattr(
+        "app.services.compras.purchase_orders.request_service",
+        fake_request,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/purchase-orders",
+            json={
+                "id_proveedor": 8,
+                "id_almacen_destino": 60,
+                "id_empleado_creador": 3,
+                "fecha_estimada": "2026-01-05",
+                "productos": [{"id_producto": 4, "cantidad_solicitada": 1}],
+            },
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 403
+    assert remote_calls == [("organizacion", "/warehouses/60")]
+    assert not any(
+        "INSERT INTO compras.ordenes_compra" in statement
+        for statement, _ in db.statements
+    )

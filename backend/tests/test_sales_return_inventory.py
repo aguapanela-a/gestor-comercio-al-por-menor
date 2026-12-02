@@ -57,7 +57,7 @@ class FakeDatabaseSession:
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "sales-return-test-signing-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_inventory_return_increments_stock_and_records_idempotency_first(

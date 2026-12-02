@@ -88,7 +88,8 @@ def audit_database(
     connection.exec_driver_sql("""
         CREATE TABLE identidad.empleados (
             id_empleado INTEGER PRIMARY KEY,
-            nombre_completo TEXT
+            nombre_completo TEXT,
+            id_sede INTEGER
         )
     """)
     connection.exec_driver_sql("""
@@ -113,7 +114,28 @@ def audit_database(
     """)
     connection.execute(
         text("INSERT INTO identidad.roles_aplicacion (id_rol, codigo) VALUES (:id, :code)"),
-        [{"id": 1, "code": "auditor"}, {"id": 2, "code": "administrador"}],
+        [
+            {"id": 1, "code": "auditor"},
+            {"id": 2, "code": "administrador"},
+            {"id": 3, "code": "administrador_general"},
+            {"id": 4, "code": "administrador_sede"},
+            {"id": 5, "code": "empleado_ventas"},
+        ],
+    )
+    connection.execute(
+        text("INSERT INTO identidad.usuarios (id_usuario, id_empleado, nombre_usuario) VALUES (:id, :id, :name)"),
+        [
+            {"id": user_id, "name": f"user-{user_id}"}
+            for user_id in {5, 6, 7}
+        ],
+    )
+    connection.execute(
+        text("INSERT INTO identidad.empleados (id_empleado, nombre_completo, id_sede) VALUES (:id, :name, :site)"),
+        [
+            {"id": 5, "name": "User 5", "site": 1},
+            {"id": 6, "name": "User 6", "site": 1},
+            {"id": 7, "name": "User 7", "site": 2},
+        ],
     )
     if assignments:
         connection.execute(
@@ -167,7 +189,9 @@ def audit_database(
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "identity-management-test-key")
-    return create_access_token({"sub": "5"})
+    return create_access_token(
+        {"sub": "5", "roles": ["administrador_general"]}
+    )
 
 
 def test_employee_create_is_parameterized_and_commits_for_database_audit(
@@ -299,8 +323,8 @@ def test_password_change_requires_and_replaces_current_hash(
     assert db.commits == 1
 
 
-@pytest.mark.parametrize("role_id", [1, 2], ids=["auditor", "administrador"])
-def test_audit_roles_read_all_records_in_stable_pages(
+@pytest.mark.parametrize("role_id", [1, 2, 4], ids=["auditor", "administrador", "administrador_sede"])
+def test_site_audit_roles_read_only_site_records_in_stable_pages(
     monkeypatch: pytest.MonkeyPatch,
     auth_token: str,
     role_id: int,
@@ -336,9 +360,9 @@ def test_audit_roles_read_all_records_in_stable_pages(
             second_page = client.get("/auth/audit?limit=2&offset=2", headers=headers)
 
     assert first_page.status_code == 200
-    assert [row["id_auditoria"] for row in first_page.json()] == [103, 102]
+    assert [row["id_auditoria"] for row in first_page.json()] == [102, 101]
     assert second_page.status_code == 200
-    assert [row["id_auditoria"] for row in second_page.json()] == [101]
+    assert second_page.json() == []
     assert set(first_page.json()[0]) == {
         "id_auditoria",
         "id_usuario",
@@ -359,6 +383,84 @@ def test_audit_roles_read_all_records_in_stable_pages(
         "nombre_usuario",
         "nombre_completo",
     }
+
+
+def test_only_general_administrator_can_read_cross_site_audit(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    rows = [
+        {
+            "id_auditoria": 101,
+            "id_usuario": 5,
+            "fecha_hora": "2026-11-25T10:00:00",
+            "accion": "SELECT",
+            "objeto_consultado": "identidad.usuarios",
+        },
+        {
+            "id_auditoria": 103,
+            "id_usuario": 7,
+            "fecha_hora": "2026-11-25T11:00:00",
+            "accion": "LOGIN",
+            "objeto_consultado": "autenticacion",
+        },
+    ]
+    with audit_database(rows, [(5, 3)]) as db:
+        monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+        with TestClient(app) as client:
+            response = client.get(
+                "/auth/audit",
+                headers={"Authorization": f"Bearer {auth_token}"},
+            )
+
+    assert response.status_code == 200
+    assert [row["id_auditoria"] for row in response.json()] == [103, 101]
+
+
+def test_general_administrator_can_assign_user_role(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    with audit_database([], [(5, 3)]) as db:
+        monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+        with TestClient(app) as client:
+            response = client.put(
+                "/users/6/role",
+                json={"role_code": "empleado_ventas"},
+                headers={"Authorization": f"Bearer {auth_token}"},
+            )
+        assigned_role = db.execute(
+            text("""
+                SELECT role.codigo
+                FROM identidad.usuarios_roles AS user_role
+                JOIN identidad.roles_aplicacion AS role
+                  ON role.id_rol = user_role.id_rol
+                WHERE user_role.id_usuario = 6
+            """)
+        ).scalar_one()
+
+    assert response.status_code == 200
+    assert response.json() == {"id_usuario": 6, "role_code": "empleado_ventas"}
+    assert assigned_role == "empleado_ventas"
+
+
+def test_site_administrator_cannot_assign_user_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "identity-management-test-key")
+    token = create_access_token(
+        {"sub": "5", "roles": ["administrador_sede"], "id_sede": 1}
+    )
+    with audit_database([], []) as db:
+        monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+        with TestClient(app) as client:
+            response = client.put(
+                "/users/6/role",
+                json={"role_code": "empleado_ventas"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+    assert response.status_code == 403
 
 
 def test_normal_user_cannot_expand_audit_scope_with_claim_or_query_parameters(

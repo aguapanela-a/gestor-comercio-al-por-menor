@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.core.config import settings
 from app.core.security import create_access_token
+from app.shared.exceptions import RemoteServiceError
 from app.services.inventarios.dependencies import get_inventarios_db
 from app.services.inventarios.main import app
 
@@ -44,7 +45,7 @@ class FakeDatabaseSession:
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "inventory-test-signing-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_inventory_router_registers_all_subrouters_and_requires_auth(
@@ -117,7 +118,11 @@ def test_set_stock_minimum_validates_remote_references(
 
     def fake_request(service, method, path, **kwargs):
         calls.append((service, method, path))
-        return {"id_producto": 4} if service == "catalogo" else {"id_almacen": 7}
+        return (
+            {"id_producto": 4}
+            if service == "catalogo"
+            else {"id_almacen": 7, "id_sede": 1}
+        )
 
     monkeypatch.setattr("app.services.inventarios.stock.request_service", fake_request)
 
@@ -136,6 +141,60 @@ def test_set_stock_minimum_validates_remote_references(
     assert "id_almacen = :id_almacen" in db.statements[0][0]
     assert "UPDATE inventarios.inventarios" in db.statements[1][0]
     assert db.commits == 1
+
+
+def test_set_stock_minimum_preserves_remote_site_scope_denial(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    db = FakeDatabaseSession()
+    monkeypatch.setitem(app.dependency_overrides, get_inventarios_db, lambda: db)
+
+    def fake_request(service, method, path, **kwargs):
+        if service == "catalogo":
+            return {"id_producto": 4}
+        raise RemoteServiceError(service, 403, "forbidden")
+
+    monkeypatch.setattr("app.services.inventarios.stock.request_service", fake_request)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            "/stock/minimum",
+            json={"id_almacen": 7, "id_producto": 4, "stock_minimo": 12},
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 403
+    assert db.statements == []
+
+
+def test_create_transfer_preserves_remote_site_scope_denial(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    db = FakeDatabaseSession()
+    monkeypatch.setitem(app.dependency_overrides, get_inventarios_db, lambda: db)
+
+    def fake_request(service, method, path, **kwargs):
+        if path == "/warehouses/1":
+            return {"id_almacen": 1, "id_sede": 1, "estado": "activo"}
+        raise RemoteServiceError(service, 403, "forbidden")
+
+    monkeypatch.setattr("app.services.inventarios.transfers.request_service", fake_request)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/transfers",
+            json={
+                "id_almacen_origen": 1,
+                "id_almacen_destino": 2,
+                "productos": [{"id_producto": 4, "cantidad_enviada": 1}],
+            },
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 403
+    assert db.statements == []
 
 
 def test_transfer_details_return_404_for_missing_transfer(

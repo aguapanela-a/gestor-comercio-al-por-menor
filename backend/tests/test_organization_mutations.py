@@ -41,7 +41,7 @@ class FakeDatabaseSession:
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "organization-mutation-test-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_warehouse_creation_validates_site_and_preserves_unique_key_behavior(

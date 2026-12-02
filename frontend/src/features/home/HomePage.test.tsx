@@ -1,22 +1,21 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { HomePage } from './HomePage'
 
-const { mockGet } = vi.hoisted(() => ({ mockGet: vi.fn() }))
+const { mockGet, mockHasPermission } = vi.hoisted(() => ({
+  mockGet: vi.fn(),
+  mockHasPermission: vi.fn(),
+}))
 
 vi.mock('../../lib/api', () => {
-  const client = { get: mockGet }
+  const serviceNames = ['identidad', 'catalogo', 'organizacion', 'compras', 'inventarios', 'ventas', 'reportes']
+  const clients = Object.fromEntries(serviceNames.map((service) => [
+    service,
+    { get: (path: string, options: unknown) => mockGet(service, path, options) },
+  ]))
   return {
-    api: {
-      identidad: client,
-      catalogo: client,
-      organizacion: client,
-      compras: client,
-      inventarios: client,
-      ventas: client,
-      reportes: client,
-    },
+    api: clients,
     serviceUrl: (service: string) => service === 'reportes'
       ? 'https://reportes-api.gentlepebble-7ee5dbfb.mexicocentral.azurecontainerapps.io'
       : `http://127.0.0.1/${service}`,
@@ -24,13 +23,19 @@ vi.mock('../../lib/api', () => {
 })
 
 vi.mock('../../auth/AuthProvider', () => ({
-  useAuth: () => ({ user: { nombre_completo: 'Auditor de prueba' } }),
+  useAuth: () => ({
+    user: { nombre_completo: 'Auditor de prueba' },
+    hasPermission: mockHasPermission,
+  }),
 }))
 
 afterEach(cleanup)
 
 beforeEach(() => {
   mockGet.mockReset()
+  mockGet.mockResolvedValue({ data: { status: 'running' } })
+  mockHasPermission.mockReset()
+  mockHasPermission.mockReturnValue(true)
 })
 
 function renderHome() {
@@ -42,35 +47,18 @@ function renderHome() {
 }
 
 describe('HomePage service health', () => {
-  it('checks Reports through the real catalog endpoint and shows connected after HTTP success', async () => {
-    let resolveCatalog: ((result: { data: unknown }) => void) | undefined
-    mockGet.mockImplementation((path: string) => {
-      if (path === '/vistas') {
-        return new Promise<{ data: unknown }>((resolve) => {
-          resolveCatalog = resolve
-        })
-      }
-      return Promise.resolve({ data: { status: 'running' } })
-    })
-
+  it('checks report service health without requesting its permission-protected catalog', async () => {
     renderHome()
 
     const reportRow = screen.getByText('Reportes').closest('.service-row') as HTMLElement
-    expect(within(reportRow).getByText('Comprobando conexión')).toBeTruthy()
+    await waitFor(() => expect(within(reportRow).getByText('Conectado')).toBeTruthy())
     expect(within(reportRow).getByText(/reportes-api\.gentlepebble/)).toBeTruthy()
-    expect(mockGet).toHaveBeenCalledWith('/vistas', { timeout: 3500 })
-
-    await act(async () => {
-      resolveCatalog?.({ data: [] })
-    })
-    await waitFor(() => {
-      expect(within(reportRow).getByText('Conectado')).toBeTruthy()
-    })
+    expect(mockGet).toHaveBeenCalledWith('reportes', '/health', { timeout: 3500 })
   })
 
   it('shows not available when the Reports endpoint actually fails', async () => {
-    mockGet.mockImplementation((path: string) => (
-      path === '/vistas'
+    mockGet.mockImplementation((service: string) => (
+      service === 'reportes'
         ? Promise.reject(new Error('API no disponible'))
         : Promise.resolve({ data: { status: 'running' } })
     ))
@@ -81,5 +69,16 @@ describe('HomePage service health', () => {
     await waitFor(() => {
       expect(within(reportRow).getByText('No disponible')).toBeTruthy()
     })
+  })
+
+  it('shows only quick links allowed by the identity permission claims', () => {
+    mockHasPermission.mockImplementation((permission: string) => permission === 'catalogo.consultar')
+
+    renderHome()
+
+    expect(screen.getByRole('link', { name: /Consultar productos/ })).toBeTruthy()
+    expect(screen.queryByRole('link', { name: /Revisar existencias/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /Crear pedido/ })).toBeNull()
+    expect(screen.queryByRole('link', { name: /Directorio de equipo/ })).toBeNull()
   })
 })

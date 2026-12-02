@@ -14,6 +14,11 @@ from app.services.compras.repositories import (
     list_purchase_order_details,
     list_purchase_orders,
 )
+from app.core.security import get_current_user
+from app.services.compras.site_scope import (
+    authorize_warehouse,
+    authorized_warehouse_ids,
+)
 from app.services.compras.schemas import (
     PurchaseOrderCreate,
     PurchaseOrderDetailResponse,
@@ -24,6 +29,7 @@ from app.shared.clients import request_service
 from app.shared.exceptions import RemoteServiceError
 from app.shared.audit import set_audit_details
 from app.shared.transactions import set_local_transaction_timeouts
+from app.shared.authorization import authorize_site_access
 
 router = APIRouter(prefix="/purchase-orders", tags=["Órdenes de compra"])
 
@@ -54,6 +60,11 @@ def _validate_remote_resource(
     except RemoteServiceError as error:
         if error.status_code == 404:
             raise HTTPException(status_code=422, detail="La referencia indicada no existe") from None
+        if error.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=f"No tiene acceso a la referencia en {service}",
+            ) from None
         raise HTTPException(
             status_code=503 if error.status_code == 503 else 502,
             detail=f"No fue posible validar la referencia en {service}",
@@ -71,6 +82,7 @@ def _validate_remote_resource(
 def add_purchase_order(
     data: PurchaseOrderCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_compras_db),
 ) -> PurchaseOrderResponse:
     set_local_transaction_timeouts(db)
@@ -80,20 +92,31 @@ def add_purchase_order(
     if supplier["estado"] != "activo":
         raise HTTPException(status_code=409, detail="El proveedor está inactivo")
 
-    _validate_remote_resource(
+    warehouse = _validate_remote_resource(
         request,
         service="organizacion",
         path=f"/warehouses/{data.id_almacen_destino}",
         id_field="id_almacen",
         expected_id=data.id_almacen_destino,
     )
-    _validate_remote_resource(
+    if not isinstance(warehouse.get("id_sede"), int):
+        raise HTTPException(
+            status_code=502,
+            detail="Organización no devolvió la sede del almacén",
+        )
+    authorize_site_access(current_user, warehouse.get("id_sede"))
+    employee = _validate_remote_resource(
         request,
         service="identidad",
         path=f"/employees/{data.id_empleado_creador}",
         id_field="id_empleado",
         expected_id=data.id_empleado_creador,
     )
+    if employee.get("id_sede") != warehouse.get("id_sede"):
+        raise HTTPException(
+            status_code=422,
+            detail="El empleado creador no pertenece a la sede del almacén",
+        )
 
     order_products = []
     for item in data.productos:
@@ -147,6 +170,8 @@ def add_purchase_order(
 
 @router.get("", response_model=list[PurchaseOrderResponse])
 def read_purchase_orders(
+    request: Request,
+    current_user: dict = Depends(get_current_user),
     id_proveedor: Annotated[int | None, Query(gt=0)] = None,
     id_almacen_destino: Annotated[int | None, Query(gt=0)] = None,
     id_empleado_creador: Annotated[int | None, Query(gt=0)] = None,
@@ -155,10 +180,16 @@ def read_purchase_orders(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_compras_db),
 ) -> list[PurchaseOrderResponse]:
+    if id_almacen_destino is not None:
+        authorize_warehouse(request, current_user, id_almacen_destino)
+        warehouse_ids = None
+    else:
+        warehouse_ids = authorized_warehouse_ids(request, current_user)
     rows = list_purchase_orders(
         db,
         id_proveedor=id_proveedor,
         id_almacen_destino=id_almacen_destino,
+        id_almacenes_destino=warehouse_ids,
         id_empleado_creador=id_empleado_creador,
         estado=estado,
         limit=limit,
@@ -170,11 +201,14 @@ def read_purchase_orders(
 @router.get("/{id_orden_compra}", response_model=PurchaseOrderResponse)
 def read_purchase_order(
     id_orden_compra: Annotated[int, Path(gt=0)],
+    request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_compras_db),
 ) -> PurchaseOrderResponse:
     row = get_purchase_order(db, id_orden_compra)
     if row is None:
         raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
+    authorize_warehouse(request, current_user, row["id_almacen_destino"])
     return PurchaseOrderResponse.model_validate(row)
 
 
@@ -184,10 +218,14 @@ def read_purchase_order(
 )
 def read_purchase_order_details(
     id_orden_compra: Annotated[int, Path(gt=0)],
+    request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_compras_db),
 ) -> list[PurchaseOrderDetailResponse]:
-    if get_purchase_order(db, id_orden_compra) is None:
+    order = get_purchase_order(db, id_orden_compra)
+    if order is None:
         raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
+    authorize_warehouse(request, current_user, order["id_almacen_destino"])
     rows = list_purchase_order_details(db, id_orden_compra)
     return [PurchaseOrderDetailResponse.model_validate(row) for row in rows]
 
@@ -196,11 +234,18 @@ def read_purchase_order_details(
 def cancel_order(
     id_orden_compra: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_compras_db),
 ) -> PurchaseOrderResponse:
     try:
         set_local_transaction_timeouts(db)
         before = get_purchase_order(db, id_orden_compra)
+        if before is not None:
+            authorize_warehouse(
+                request,
+                current_user,
+                before["id_almacen_destino"],
+            )
         row = cancel_purchase_order(db, id_orden_compra)
         if row is None:
             existing = get_purchase_order(db, id_orden_compra)

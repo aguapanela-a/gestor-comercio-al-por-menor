@@ -19,6 +19,8 @@ from app.services.organizacion.schemas import (
     SiteUpdate,
 )
 from app.shared.audit import set_audit_details
+from app.core.security import get_current_user
+from app.shared.authorization import authorize_site_access, claimed_site_id, is_general_admin
 
 router = APIRouter(prefix="/sedes", tags=["Sedes"])
 
@@ -36,6 +38,7 @@ def _commit_or_conflict(db: Session) -> None:
 
 @router.get("", response_model=list[SiteResponse])
 def read_sites(
+    current_user: dict = Depends(get_current_user),
     estado: Annotated[SiteState | None, Query()] = None,
     tipo_sede: Annotated[SiteType | None, Query()] = None,
     q: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
@@ -43,10 +46,17 @@ def read_sites(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_organizacion_db),
 ) -> list[SiteResponse]:
+    if not is_general_admin(current_user):
+        site_id = claimed_site_id(current_user)
+        if site_id is None:
+            raise HTTPException(status_code=403, detail="No tiene una sede asignada")
+    else:
+        site_id = None
     rows = list_sites(
         db,
         estado=estado,
         tipo_sede=tipo_sede,
+        id_sede=site_id,
         search=q,
         limit=limit,
         offset=offset,
@@ -57,6 +67,7 @@ def read_sites(
 @router.get("/{id_sede}", response_model=SiteResponse)
 def read_site(
     id_sede: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_organizacion_db),
 ) -> SiteResponse:
     row = get_site(db, id_sede)
@@ -65,6 +76,7 @@ def read_site(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Sede no encontrada",
         )
+    authorize_site_access(current_user, id_sede)
     return SiteResponse.model_validate(row)
 
 
@@ -72,6 +84,7 @@ def read_site(
 def add_site(
     data: SiteCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_organizacion_db),
 ) -> SiteResponse:
     try:
@@ -94,8 +107,10 @@ def edit_site(
     id_sede: Annotated[int, Path(gt=0)],
     data: SiteUpdate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_organizacion_db),
 ) -> SiteResponse:
+    authorize_site_access(current_user, id_sede)
     before = get_site(db, id_sede)
     values = data.model_dump(exclude_unset=True)
     if any(value is None for value in values.values()):
@@ -123,8 +138,10 @@ def edit_site(
 def deactivate_site(
     id_sede: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_organizacion_db),
 ) -> None:
+    authorize_site_access(current_user, id_sede)
     before = get_site(db, id_sede)
     try:
         row = update_site(db, id_sede, {"estado": "inactivo"})

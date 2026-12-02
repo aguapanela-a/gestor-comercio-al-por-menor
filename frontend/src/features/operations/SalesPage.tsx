@@ -8,6 +8,8 @@ import { Modal } from '../../components/common/Modal'
 import { Notice } from '../../components/common/Notice'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StatusBadge } from '../../components/common/StatusBadge'
+import { useAuth } from '../../auth/AuthProvider'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 
 type Row = Record<string, unknown>
 type Product = { id_producto: number; sku: string; nombre: string; precio_lista: number; estado: string }
@@ -24,6 +26,8 @@ type Order = {
 }
 
 export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) {
+  const { hasPermission } = useAuth()
+  const canManageSales = hasPermission(RBAC_PERMISSIONS.salesManage)
   const [rows, setRows] = useState<Order[]>([])
   const [loading, setLoading] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -201,7 +205,7 @@ export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) 
         eyebrow="Ventas"
         title={view === 'orders' ? 'Pedidos' : 'Pagos y devoluciones'}
         description={view === 'orders' ? 'Pedidos registrados por sede y detalle de productos.' : 'Consulta saldos, pagos y solicitudes de devolución desde el pedido.'}
-        action={view === 'orders' ? <button className="button button-primary" onClick={() => setModal('create')}><Plus size={17} /> Nuevo pedido</button> : undefined}
+        action={view === 'orders' && canManageSales ? <button className="button button-primary" onClick={() => setModal('create')}><Plus size={17} /> Nuevo pedido</button> : undefined}
       />
       {notice && <Notice kind={notice.kind} onDismiss={() => setNotice(null)}>{notice.text}</Notice>}
       <div className="filter-bar">
@@ -221,7 +225,7 @@ export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) 
         onPrevious={() => setOffset((current) => Math.max(0, current - limit))}
         onNext={() => setOffset((current) => current + limit)}
       />
-      {modal === 'create' && (
+      {modal === 'create' && canManageSales && (
         <CreateOrderModal
           onClose={() => setModal(null)}
           onError={reportError}
@@ -266,7 +270,7 @@ export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) 
             rows={payments}
             emptyMessage="Este pedido no tiene pagos registrados."
           />
-          {selected.estado !== 'cancelado' && Number(balance?.saldo_pendiente ?? 0) > 0 && (
+          {canManageSales && selected.estado !== 'cancelado' && Number(balance?.saldo_pendiente ?? 0) > 0 && (
             <form className="form-grid payment-form" onSubmit={(event) => void submitPayment(event)}>
               <label className="form-field"><span>Valor del pago</span><input type="number" name="valor" min="0.01" max={balance?.saldo_pendiente} step="0.01" required /></label>
               <label className="form-field"><span>Medio de pago</span><select name="medio_pago" required defaultValue=""><option value="" disabled>Selecciona</option><option value="efectivo">Efectivo</option><option value="tarjeta_credito">Tarjeta de crédito</option><option value="tarjeta_debito">Tarjeta débito</option><option value="transferencia">Transferencia</option></select></label>
@@ -282,7 +286,7 @@ export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) 
               <div><strong>Devolución #{String(item.id_devolucion)}</strong><small>{String(item.motivo ?? 'Sin motivo')} · {displayDate(item.fecha_solicitud)}</small></div>
               <StatusBadge value={item.estado} />
               <button type="button" className="text-button" onClick={() => void showReturnDetails(item.id_devolucion)}>Detalle</button>
-              {item.estado === 'pendiente' && (
+              {canManageSales && item.estado === 'pendiente' && (
                 <>
                   <button type="button" className="text-button text-success" onClick={() => void resolveReturn(item.id_devolucion, 'approve')}>Aprobar</button>
                   <button type="button" className="text-button text-danger" onClick={() => void resolveReturn(item.id_devolucion, 'reject')}>Rechazar</button>
@@ -297,10 +301,10 @@ export function SalesPage({ view = 'orders' }: { view?: 'orders' | 'returns' }) 
               { key: 'condicion_producto', label: 'Condición' },
             ]} rows={returnDetails} />
           )}
-          {['completado', 'devolucion'].includes(selected.estado) && <div className="form-actions"><button type="button" className="button button-primary" onClick={() => setModal('newReturn')}><Plus size={16} /> Solicitar devolución</button></div>}
+          {canManageSales && ['completado', 'devolucion'].includes(selected.estado) && <div className="form-actions"><button type="button" className="button button-primary" onClick={() => setModal('newReturn')}><Plus size={16} /> Solicitar devolución</button></div>}
         </Modal>
       )}
-      {modal === 'newReturn' && selected && (
+      {modal === 'newReturn' && canManageSales && selected && (
         <Modal title={`Solicitar devolución · Pedido #${selected.id_pedido}`} description="Indica solo los productos y cantidades que se van a devolver." onClose={() => !saving && setModal('returns')}>
           <form className="form-grid" onSubmit={(event) => void submitReturn(event)}>
             <label className="form-field form-field-wide"><span>Motivo</span><textarea name="motivo" required maxLength={200} rows={2} /></label>

@@ -5,22 +5,7 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-ORDER_FRAGMENTS = {
-    1: "ventas.pedidos_venta_sede_norte",
-    2: "ventas.pedidos_venta_sede_sur",
-    3: "ventas.pedidos_venta_sede_centro",
-    4: "ventas.pedidos_venta_sede_distribucion",
-}
-ORDER_FRAGMENT_BY_SITE = ORDER_FRAGMENTS
-
-ORDER_UNION = " UNION ALL ".join(
-    f"""
-        SELECT id_pedido, id_sede, id_almacen, id_cliente, id_empleado,
-               fecha_pedido, estado, total_registrado
-        FROM {table}
-    """
-    for table in ORDER_FRAGMENTS.values()
-)
+ORDER_TABLE = "ventas.pedidos_venta"
 
 CUSTOMER_COLUMNS = {
     "tipo_documento",
@@ -156,7 +141,7 @@ def list_orders(
         text(f"""
             SELECT id_pedido, id_sede, id_almacen, id_cliente, id_empleado,
                    fecha_pedido, estado, total_registrado
-            FROM ({ORDER_UNION}) AS pedidos_fragmentados
+            FROM {ORDER_TABLE}
             {where_clause}
             ORDER BY fecha_pedido DESC, id_pedido DESC
             LIMIT :limit OFFSET :offset
@@ -171,7 +156,7 @@ def get_order(db: Session, id_pedido: int) -> dict[str, Any] | None:
         text(f"""
             SELECT id_pedido, id_sede, id_almacen, id_cliente, id_empleado,
                    fecha_pedido, estado, total_registrado
-            FROM ({ORDER_UNION}) AS pedidos_fragmentados
+            FROM {ORDER_TABLE}
             WHERE id_pedido = :id_pedido
         """),
         {"id_pedido": id_pedido},
@@ -183,18 +168,16 @@ def lock_order(db: Session, id_pedido: int) -> dict[str, Any] | None:
     order = get_order(db, id_pedido)
     if order is None:
         return None
-    table = ORDER_FRAGMENT_BY_SITE.get(order["id_sede"])
-    if table is None:
-        return None
     row = db.execute(
         text(f"""
             SELECT id_pedido, id_sede, id_almacen, id_cliente, id_empleado,
                    fecha_pedido, estado, total_registrado
-            FROM {table}
+            FROM {ORDER_TABLE}
             WHERE id_pedido = :id_pedido
+              AND id_sede = :id_sede
             FOR UPDATE
         """),
-        {"id_pedido": id_pedido},
+        {"id_pedido": id_pedido, "id_sede": order["id_sede"]},
     ).mappings().first()
     return dict(row) if row is not None else None
 
@@ -208,11 +191,10 @@ def create_order(
     id_empleado: int,
     products: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    table = ORDER_FRAGMENT_BY_SITE[id_sede]
     total = sum((Decimal(str(product["cantidad"])) * Decimal(str(product["precio_unitario"])) for product in products), Decimal("0"))
     order = db.execute(
         text(f"""
-            INSERT INTO {table}
+            INSERT INTO {ORDER_TABLE}
                 (id_sede, id_almacen, id_cliente, id_empleado, estado,
                  total_registrado)
             VALUES
@@ -241,42 +223,57 @@ def create_order(
     return dict(order)
 
 
-def list_order_details(db: Session, id_pedido: int) -> list[dict[str, Any]]:
+def list_order_details(
+    db: Session,
+    id_pedido: int,
+    id_sede: int | None = None,
+) -> list[dict[str, Any]]:
     rows = db.execute(
         text("""
             SELECT id_pedido, id_producto, cantidad, precio_unitario
             FROM ventas.detalle_pedido
             WHERE id_pedido = :id_pedido
+              AND (CAST(:id_sede AS INTEGER) IS NULL OR id_sede = :id_sede)
             ORDER BY id_producto
         """),
-        {"id_pedido": id_pedido},
+        {"id_pedido": id_pedido, "id_sede": id_sede},
     ).mappings().all()
     return [dict(row) for row in rows]
 
 
-def order_balance(db: Session, id_pedido: int, total: Any) -> Any:
+def order_balance(
+    db: Session,
+    id_pedido: int,
+    total: Any,
+    id_sede: int | None = None,
+) -> Any:
     row = db.execute(
         text("""
             SELECT COALESCE(SUM(valor), 0) AS pagado
             FROM ventas.pagos
             WHERE id_pedido = :id_pedido
               AND estado = 'aprobado'
+              AND (
+                    CAST(:id_sede AS INTEGER) IS NULL
+                    OR id_sede = :id_sede
+                    OR id_sede IS NULL
+                  )
         """),
-        {"id_pedido": id_pedido},
+        {"id_pedido": id_pedido, "id_sede": id_sede},
     ).mappings().one()
     return max(total - row["pagado"], 0)
 
 
 def mark_order_completed(db: Session, order: dict[str, Any]) -> None:
-    table = ORDER_FRAGMENT_BY_SITE[order["id_sede"]]
     db.execute(
         text(f"""
-            UPDATE {table}
+            UPDATE {ORDER_TABLE}
             SET estado = 'completado'
             WHERE id_pedido = :id_pedido
+              AND id_sede = :id_sede
               AND estado = 'pendiente'
         """),
-        {"id_pedido": order["id_pedido"]},
+        {"id_pedido": order["id_pedido"], "id_sede": order["id_sede"]},
     )
 
 
@@ -284,29 +281,45 @@ def create_payment(
     db: Session,
     *,
     id_pedido: int,
+    id_sede: int,
     valor: Any,
     medio_pago: str,
 ) -> dict[str, Any]:
     row = db.execute(
         text("""
-            INSERT INTO ventas.pagos (id_pedido, valor, medio_pago, estado)
-            VALUES (:id_pedido, :valor, :medio_pago, 'aprobado')
+            INSERT INTO ventas.pagos
+                (id_pedido, id_sede, valor, medio_pago, estado)
+            VALUES (:id_pedido, :id_sede, :valor, :medio_pago, 'aprobado')
             RETURNING id_pago, id_pedido, fecha_pago, valor, medio_pago, estado
         """),
-        {"id_pedido": id_pedido, "valor": valor, "medio_pago": medio_pago},
+        {
+            "id_pedido": id_pedido,
+            "id_sede": id_sede,
+            "valor": valor,
+            "medio_pago": medio_pago,
+        },
     ).mappings().one()
     return dict(row)
 
 
-def list_payments(db: Session, id_pedido: int) -> list[dict[str, Any]]:
+def list_payments(
+    db: Session,
+    id_pedido: int,
+    id_sede: int | None = None,
+) -> list[dict[str, Any]]:
     rows = db.execute(
         text("""
             SELECT id_pago, id_pedido, fecha_pago, valor, medio_pago, estado
             FROM ventas.pagos
             WHERE id_pedido = :id_pedido
+              AND (
+                    CAST(:id_sede AS INTEGER) IS NULL
+                    OR id_sede = :id_sede
+                    OR id_sede IS NULL
+                  )
             ORDER BY fecha_pago DESC, id_pago DESC
         """),
-        {"id_pedido": id_pedido},
+        {"id_pedido": id_pedido, "id_sede": id_sede},
     ).mappings().all()
     return [dict(row) for row in rows]
 
@@ -315,6 +328,7 @@ def create_return(
     db: Session,
     *,
     id_pedido: int,
+    id_sede: int,
     motivo: str,
     products: list[dict[str, Any]],
 ) -> dict[str, Any]:
@@ -325,15 +339,21 @@ def create_return(
             JOIN ventas.detalle_devolucion AS dd
               ON dd.id_devolucion = d.id_devolucion
             WHERE d.id_pedido = :id_pedido
+              AND EXISTS (
+                  SELECT 1
+                  FROM ventas.pedidos_venta AS order_row
+                  WHERE order_row.id_pedido = d.id_pedido
+                    AND order_row.id_sede = :id_sede
+              )
               AND d.estado IN ('pendiente', 'aprobada')
             GROUP BY dd.id_producto
         """),
-        {"id_pedido": id_pedido},
+        {"id_pedido": id_pedido, "id_sede": id_sede},
     ).mappings().all()
     returned_by_product = {row["id_producto"]: row["cantidad"] for row in returned}
     sold_by_product = {
         row["id_producto"]: row["cantidad"]
-        for row in list_order_details(db, id_pedido)
+        for row in list_order_details(db, id_pedido, id_sede)
     }
     for product in products:
         id_producto = product["id_producto"]
@@ -344,15 +364,16 @@ def create_return(
             + returned_by_product.get(id_producto, 0)
             > sold_by_product[id_producto]
         ):
-            raise ValueError("La cantidad solicitada supera la cantidad vendida pendiente de devoluciÃ³n")
+            raise ValueError("La cantidad solicitada supera la cantidad vendida pendiente de devolución")
 
     return_row = db.execute(
         text("""
-            INSERT INTO ventas.devoluciones (id_pedido, motivo, estado)
-            VALUES (:id_pedido, :motivo, 'pendiente')
+            INSERT INTO ventas.devoluciones
+                (id_pedido, id_sede, motivo, estado)
+            VALUES (:id_pedido, :id_sede, :motivo, 'pendiente')
             RETURNING id_devolucion, id_pedido, fecha_solicitud, motivo, estado
         """),
-        {"id_pedido": id_pedido, "motivo": motivo},
+        {"id_pedido": id_pedido, "id_sede": id_sede, "motivo": motivo},
     ).mappings().one()
     for product in products:
         db.execute(
@@ -418,7 +439,7 @@ def resolve_return(
     if row["estado"] != "pendiente":
         raise ValueError("Solo se pueden resolver devoluciones pendientes")
     if approve and order["estado"] not in ("completado", "devolucion"):
-        raise ValueError("El pedido no admite la aprobaciÃ³n de devoluciones")
+        raise ValueError("El pedido no admite la aprobación de devoluciones")
     state = "aprobada" if approve else "rechazada"
     resolved = db.execute(
         text("""
@@ -430,14 +451,14 @@ def resolve_return(
         {"id_devolucion": id_devolucion, "estado": state},
     ).mappings().one()
     if approve:
-        table = ORDER_FRAGMENT_BY_SITE[order["id_sede"]]
         db.execute(
             text(f"""
-                UPDATE {table}
+                UPDATE {ORDER_TABLE}
                 SET estado = 'devolucion'
                 WHERE id_pedido = :id_pedido
+                  AND id_sede = :id_sede
             """),
-            {"id_pedido": order["id_pedido"]},
+            {"id_pedido": order["id_pedido"], "id_sede": order["id_sede"]},
         )
     return dict(resolved)
 

@@ -14,6 +14,10 @@ Las bases de datos de los microservicios están en servidores distintos, así qu
 
 Las tablas `inventarios` y `pedidos_venta` están particionadas por `id_sede` en sus servidores. Para `postgres_fdw` son una sola tabla (la tabla madre), por lo que cada una se apunta con una única tabla foránea y no hace falta unir los fragmentos con `UNION ALL`.
 
+El filtrado de reportes por sede requiere que cada vista exponga `id_sede` (o, en transferencias, las sedes de origen y destino). La migración pendiente `backend/migrations/010_ventas_return_site_key.sql` agrega y rellena `id_sede` en las devoluciones desde el pedido relacionado; aplíquela primero en `ventas_db`. Después, `backend/migrations/008_report_site_scope.sql` amplía las vistas de compras, transferencias y devoluciones con esos campos. La 008 debe ejecutarse en `reportes_db` después de crear las tablas foráneas y las vistas base. Ninguna de estas migraciones se ha aplicado todavía.
+
+Los endpoints dinámicos aplican el filtro de sede dentro de la consulta SQL; las vistas que no publican una clave de sede se rechazan para usuarios de sede en lugar de devolver filas globales. Las consultas globales continúan disponibles para los roles generales autorizados.
+
 ## Distribución de las vistas en los dos bloques
 
 | Bloque | Vistas | Servidores remotos usados |
@@ -67,28 +71,28 @@ CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER catalogo_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Ctl_Fdw#2026!mR4'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER compras_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Cmp_Fdw#2026!pV8'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER inventarios_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Inv_Fdw#2026!qY6'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER organizacion_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Org_Fdw#2026!nS2'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 -- Esquemas locales: uno por servidor remoto para las tablas foráneas, y reportes para las vistas
@@ -251,7 +255,8 @@ SELECT oc.id_orden_compra, pr.razon_social AS proveedor, oc.id_almacen_destino, 
        oc.fecha_orden, oc.fecha_estimada, oc.estado AS estado_orden,
        d.id_producto, p.nombre AS producto, d.cantidad_solicitada,
        COALESCE(rc.cantidad_recibida, 0) AS cantidad_recibida,
-       d.cantidad_solicitada - COALESCE(rc.cantidad_recibida, 0) AS cantidad_pendiente
+       d.cantidad_solicitada - COALESCE(rc.cantidad_recibida, 0) AS cantidad_pendiente,
+       a.id_sede
 FROM ext_compras.ordenes_compra oc
 JOIN ext_compras.detalle_orden_compra d ON d.id_orden_compra = oc.id_orden_compra
 JOIN ext_compras.proveedores pr         ON pr.id_proveedor   = oc.id_proveedor
@@ -266,7 +271,8 @@ CREATE OR REPLACE VIEW reportes.vista_transferencias_en_transito AS
 SELECT t.id_transferencia, t.id_almacen_origen, ao.nombre AS almacen_origen, so.nombre AS sede_origen,
        t.id_almacen_destino, ad.nombre AS almacen_destino, sd.nombre AS sede_destino,
        t.fecha_despacho, CURRENT_DATE - t.fecha_despacho::date AS dias_transcurridos,
-       d.id_producto, p.nombre AS producto, d.cantidad_enviada
+       d.id_producto, p.nombre AS producto, d.cantidad_enviada,
+       so.id_sede AS id_sede_origen, sd.id_sede AS id_sede_destino
 FROM ext_inventarios.transferencias t
 JOIN ext_inventarios.detalle_transferencia d ON d.id_transferencia = t.id_transferencia
 JOIN ext_catalogo.productos p                ON p.id_producto = d.id_producto
@@ -337,42 +343,42 @@ CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER catalogo_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Ctl_Fdw#2026!mR4'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER compras_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Cmp_Fdw#2026!pV8'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER identidad_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Idn_Fdw#2026!sJ3'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER inventarios_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Inv_Fdw#2026!qY6'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER organizacion_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Org_Fdw#2026!nS2'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 CREATE USER MAPPING IF NOT EXISTS FOR CURRENT_USER
     SERVER ventas_server
     OPTIONS (
         user 'user_pg_fdw',
-        password 'Vta_Fdw#2026!rU4'
+        password '<CONFIGURE_IN_SECRET_MANAGER>'
     );
 
 -- Esquemas locales: uno por servidor remoto para las tablas foráneas, y reportes para las vistas
@@ -507,6 +513,8 @@ OPTIONS (schema_name 'ventas', table_name 'pagos');
 
 CREATE FOREIGN TABLE IF NOT EXISTS ext_ventas.devoluciones (
     id_devolucion  INTEGER,
+    id_pedido      INTEGER,
+    id_sede        INTEGER,
     estado         VARCHAR(15)
 )
 SERVER ventas_server
@@ -570,25 +578,27 @@ WHERE p.estado <> 'cancelado'
 -- 9) vista_devoluciones_por_producto
 CREATE OR REPLACE VIEW reportes.vista_devoluciones_por_producto AS
 WITH vendidas AS (
-  SELECT d.id_producto, sum(d.cantidad) AS cantidad_vendida
+  SELECT p.id_sede, d.id_producto, sum(d.cantidad) AS cantidad_vendida
   FROM ext_ventas.detalle_pedido d
   JOIN ext_ventas.pedidos_venta p ON p.id_pedido = d.id_pedido AND p.id_sede = d.id_sede
   WHERE p.estado IN ('completado', 'devolucion')
-  GROUP BY d.id_producto
+  GROUP BY p.id_sede, d.id_producto
 ), devueltas AS (
-  SELECT dd.id_producto, sum(dd.cantidad) AS cantidad_devuelta
+  SELECT p.id_sede, dd.id_producto, sum(dd.cantidad) AS cantidad_devuelta
   FROM ext_ventas.detalle_devolucion dd
   JOIN ext_ventas.devoluciones dv ON dv.id_devolucion = dd.id_devolucion
+  JOIN ext_ventas.pedidos_venta p ON p.id_pedido = dv.id_pedido AND p.id_sede = dv.id_sede
   WHERE dv.estado <> 'rechazada'
-  GROUP BY dd.id_producto
+  GROUP BY p.id_sede, dd.id_producto
 )
 SELECT p.id_producto, p.sku, p.nombre AS producto, c.nombre AS categoria,
        v.cantidad_vendida, COALESCE(dv.cantidad_devuelta, 0) AS cantidad_devuelta,
-       ROUND(100.0 * COALESCE(dv.cantidad_devuelta, 0) / NULLIF(v.cantidad_vendida, 0), 2) AS porcentaje_devolucion
+       ROUND(100.0 * COALESCE(dv.cantidad_devuelta, 0) / NULLIF(v.cantidad_vendida, 0), 2) AS porcentaje_devolucion,
+       v.id_sede
 FROM vendidas v
 JOIN ext_catalogo.productos  p ON p.id_producto  = v.id_producto
 JOIN ext_catalogo.categorias c ON c.id_categoria = p.id_categoria
-LEFT JOIN devueltas dv ON dv.id_producto = v.id_producto;
+LEFT JOIN devueltas dv ON dv.id_sede = v.id_sede AND dv.id_producto = v.id_producto;
 
 -- 10) vista_reporte_corporativo
 CREATE OR REPLACE VIEW reportes.vista_reporte_corporativo AS

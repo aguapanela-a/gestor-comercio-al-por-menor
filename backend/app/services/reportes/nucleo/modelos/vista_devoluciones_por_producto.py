@@ -11,3 +11,4 @@ class VistaDevolucionesPorProducto(ViewModel):
     cantidad_vendida: int
     cantidad_devuelta: int
     porcentaje_devolucion: Decimal | None
+    id_sede: int

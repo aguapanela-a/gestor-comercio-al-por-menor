@@ -44,7 +44,7 @@ class FakeDatabaseSession:
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "catalog-mutation-test-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_category_delete_deactivates_instead_of_removing_record(

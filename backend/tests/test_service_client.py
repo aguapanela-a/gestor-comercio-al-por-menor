@@ -34,7 +34,13 @@ def test_internal_http_client_uses_configured_url_and_forwards_jwt(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = FakeClient(FakeResponse(payload={"id_producto": 4}))
-    monkeypatch.setattr("app.shared.clients.httpx.Client", lambda **kwargs: client)
+    client_options = {}
+
+    def create_client(**kwargs):
+        client_options.update(kwargs)
+        return client
+
+    monkeypatch.setattr("app.shared.clients.httpx.Client", create_client)
     monkeypatch.setattr(settings, "catalogo_service_url", "http://catalogo.test/")
     monkeypatch.setattr(settings, "service_http_timeout_seconds", 2.5)
 
@@ -49,6 +55,7 @@ def test_internal_http_client_uses_configured_url_and_forwards_jwt(
     args, kwargs = client.calls[0]
     assert args == ("GET", "http://catalogo.test/products/4")
     assert kwargs["headers"]["Authorization"] == "Bearer opaque-token"
+    assert client_options["trust_env"] is False
 
 
 def test_internal_http_client_surfaces_downstream_errors(

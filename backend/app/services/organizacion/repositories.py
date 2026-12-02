@@ -23,6 +23,7 @@ def list_sites(
     *,
     estado: str | None,
     tipo_sede: str | None,
+    id_sede: int | None = None,
     search: str | None = None,
     limit: int,
     offset: int,
@@ -35,6 +36,9 @@ def list_sites(
     if tipo_sede is not None:
         conditions.append("tipo_sede = :tipo_sede")
         parameters["tipo_sede"] = tipo_sede
+    if id_sede is not None:
+        conditions.append("id_sede = :id_sede")
+        parameters["id_sede"] = id_sede
     if search is not None:
         conditions.append("(nombre ILIKE :search OR ciudad ILIKE :search)")
         parameters["search"] = f"%{search}%"

@@ -21,11 +21,17 @@ from app.services.identidad.schemas import (
     IdentityState,
 )
 from app.shared.audit import set_audit_details
+from app.shared.authorization import (
+    authorize_site_access,
+    claimed_site_id,
+    is_general_admin,
+    require_identity_resource_access,
+)
 
 router = APIRouter(
     prefix="/employees",
     tags=["Empleados"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_identity_resource_access())],
 )
 
 
@@ -68,6 +74,7 @@ def _validate_site_reference(request: Request, id_sede: int) -> None:
 
 @router.get("", response_model=list[EmployeeResponse])
 def read_employees(
+    current_user: dict = Depends(get_current_user),
     id_sede: Annotated[int | None, Query(gt=0)] = None,
     num_documento: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
     estado: Annotated[IdentityState | None, Query()] = None,
@@ -76,6 +83,13 @@ def read_employees(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_identity_db),
 ) -> list[EmployeeResponse]:
+    if id_sede is not None:
+        authorize_site_access(current_user, id_sede)
+    else:
+        if not is_general_admin(current_user):
+            id_sede = claimed_site_id(current_user)
+            if id_sede is None:
+                raise HTTPException(status_code=403, detail="No tiene una sede asignada")
     rows = list_employees(
         db,
         id_sede=id_sede,
@@ -91,11 +105,13 @@ def read_employees(
 @router.get("/{id_empleado}", response_model=EmployeeResponse)
 def read_employee(
     id_empleado: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> EmployeeResponse:
     row = get_employee(db, id_empleado)
     if row is None:
         raise HTTPException(status_code=404, detail="Empleado no encontrado")
+    authorize_site_access(current_user, row["id_sede"])
     return EmployeeResponse.model_validate(row)
 
 
@@ -103,8 +119,10 @@ def read_employee(
 def add_employee(
     data: EmployeeCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> EmployeeResponse:
+    authorize_site_access(current_user, data.id_sede)
     _validate_site_reference(request, data.id_sede)
     try:
         row = create_employee(db, data.model_dump())
@@ -129,13 +147,17 @@ def edit_employee(
     id_empleado: Annotated[int, Path(gt=0)],
     data: EmployeeUpdate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> EmployeeResponse:
     before = get_employee(db, id_empleado)
+    if before is not None:
+        authorize_site_access(current_user, before["id_sede"])
     values = data.model_dump(exclude_unset=True)
     if any(value is None and key != "correo" for key, value in values.items()):
         raise HTTPException(status_code=422, detail="Los campos requeridos no aceptan null")
     if "id_sede" in values:
+        authorize_site_access(current_user, values["id_sede"])
         _validate_site_reference(request, values["id_sede"])
     try:
         row = update_employee(db, id_empleado, values)
@@ -163,9 +185,12 @@ def edit_employee(
 def deactivate_employee(
     id_empleado: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> None:
     before = get_employee(db, id_empleado)
+    if before is not None:
+        authorize_site_access(current_user, before["id_sede"])
     try:
         row = update_employee(db, id_empleado, {"estado": "inactivo"})
         if row is None:

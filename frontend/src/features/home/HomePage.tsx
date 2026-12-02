@@ -12,6 +12,7 @@ import {
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../../auth/AuthProvider'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 import { api, serviceUrl, type ServiceName } from '../../lib/api'
 import { PageHeader } from '../../components/common/PageHeader'
 
@@ -26,10 +27,10 @@ const serviceList: { key: ServiceName; name: string }[] = [
 ]
 
 const shortcuts = [
-  { label: 'Consultar productos', detail: 'Catálogo y precios', to: '/catalog/products', icon: Package },
-  { label: 'Revisar existencias', detail: 'Disponibilidad por almacén', to: '/inventory/stock', icon: Boxes },
-  { label: 'Crear pedido', detail: 'Registrar una venta', to: '/sales/orders', icon: ShoppingCart },
-  { label: 'Directorio de equipo', detail: 'Empleados y usuarios', to: '/identity/employees', icon: Users },
+  { label: 'Consultar productos', detail: 'Catálogo y precios', to: '/catalog/products', icon: Package, permission: RBAC_PERMISSIONS.catalogRead },
+  { label: 'Revisar existencias', detail: 'Disponibilidad por almacén', to: '/inventory/stock', icon: Boxes, permission: RBAC_PERMISSIONS.inventoryRead },
+  { label: 'Crear pedido', detail: 'Registrar una venta', to: '/sales/orders', icon: ShoppingCart, permission: RBAC_PERMISSIONS.salesManage },
+  { label: 'Directorio de equipo', detail: 'Empleados y usuarios', to: '/identity/employees', icon: Users, permission: RBAC_PERMISSIONS.employeesRead },
 ]
 
 function getServiceHost(url: string | undefined): string {
@@ -43,21 +44,19 @@ function getServiceHost(url: string | undefined): string {
 }
 
 export function HomePage() {
-  const { user } = useAuth()
+  const { user, hasPermission } = useAuth()
   const [health, setHealth] = useState<Record<string, 'checking' | 'online' | 'offline'>>({})
+  const visibleShortcuts = shortcuts.filter(({ permission }) => hasPermission(permission))
 
   useEffect(() => {
     let active = true
     serviceList.forEach(async ({ key }) => {
       try {
-        const endpoint = key === 'reportes' ? '/vistas' : '/health'
-        const { data } = await api[key].get<unknown>(endpoint, { timeout: 3500 })
-        const online = key === 'reportes'
-          ? Array.isArray(data)
-          : data !== null
-            && typeof data === 'object'
-            && 'status' in data
-            && data.status === 'running'
+        const { data } = await api[key].get<unknown>('/health', { timeout: 3500 })
+        const online = data !== null
+          && typeof data === 'object'
+          && 'status' in data
+          && data.status === 'running'
         if (active) setHealth((current) => ({ ...current, [key]: online ? 'online' : 'offline' }))
       } catch {
         if (active) setHealth((current) => ({ ...current, [key]: 'offline' }))
@@ -82,7 +81,7 @@ export function HomePage() {
           <div><h2>Accesos rápidos</h2><p>Atajos a tareas frecuentes</p></div>
         </div>
         <div className="shortcut-grid">
-          {shortcuts.map(({ label, detail, to, icon: Icon }) => (
+          {visibleShortcuts.map(({ label, detail, to, icon: Icon }) => (
             <Link className="shortcut-link" to={to} key={to}>
               <div className="shortcut-icon"><Icon size={19} /></div>
               <div><strong>{label}</strong><span>{detail}</span></div>

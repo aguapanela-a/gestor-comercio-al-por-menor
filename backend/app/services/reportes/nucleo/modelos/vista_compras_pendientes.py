@@ -17,3 +17,4 @@ class VistaComprasPendientes(ViewModel):
     cantidad_solicitada: int
     cantidad_recibida: int
     cantidad_pendiente: int
+    id_sede: int

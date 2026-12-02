@@ -69,6 +69,7 @@ que ya implementa cada API; no ejecuta DDL ni DML.
 | Compras | 8004 | <http://127.0.0.1:8004/docs> |
 | Inventarios | 8005 | <http://127.0.0.1:8005/docs> |
 | Ventas | 8006 | <http://127.0.0.1:8006/docs> |
+| Reportes | 8007 | <http://127.0.0.1:8007/docs> |
 | Frontend | 5173 | <http://127.0.0.1:5173/> |
 
 El modo opcional `.\iniciar_proyecto.ps1 -CheckOnly` revisa los prerrequisitos,

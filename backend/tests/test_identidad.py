@@ -19,6 +19,9 @@ class FakeResult:
     def first(self):
         return self.value
 
+    def __iter__(self):
+        return iter(())
+
 
 class FakeDatabaseSession:
     def __init__(self, user=None) -> None:
@@ -153,7 +156,7 @@ def test_current_user_returns_only_profile_fields(
         }
     )
     monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
-    token = create_access_token({"sub": "1"})
+    token = create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
     with TestClient(app) as client:
         response = client.get(

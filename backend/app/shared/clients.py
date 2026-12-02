@@ -46,7 +46,10 @@ def request_service(
         )
 
     try:
-        with httpx.Client(timeout=settings.service_http_timeout_seconds) as client:
+        with httpx.Client(
+            timeout=settings.service_http_timeout_seconds,
+            trust_env=False,
+        ) as client:
             response = client.request(
                 method,
                 f"{base_url}/{path.lstrip('/')}",

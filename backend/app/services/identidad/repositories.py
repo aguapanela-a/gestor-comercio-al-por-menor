@@ -117,6 +117,7 @@ def list_users(
     db: Session,
     *,
     id_empleado: int | None,
+    id_sede: int | None = None,
     estado: str | None,
     limit: int,
     offset: int,
@@ -124,18 +125,24 @@ def list_users(
     conditions: list[str] = []
     parameters: dict[str, Any] = {"limit": limit, "offset": offset}
     if id_empleado is not None:
-        conditions.append("id_empleado = :id_empleado")
+        conditions.append("users.id_empleado = :id_empleado")
         parameters["id_empleado"] = id_empleado
     if estado is not None:
-        conditions.append("estado = :estado")
+        conditions.append("users.estado = :estado")
         parameters["estado"] = estado
+    if id_sede is not None:
+        conditions.append("employee.id_sede = :id_sede")
+        parameters["id_sede"] = id_sede
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     rows = db.execute(
         text(f"""
-            SELECT id_usuario, id_empleado, nombre_usuario, estado, fecha_creacion
-            FROM identidad.usuarios
+            SELECT users.id_usuario, users.id_empleado, users.nombre_usuario,
+                   users.estado, users.fecha_creacion
+            FROM identidad.usuarios AS users
+            JOIN identidad.empleados AS employee
+              ON employee.id_empleado = users.id_empleado
             {where_clause}
-            ORDER BY id_usuario
+            ORDER BY users.id_usuario
             LIMIT :limit OFFSET :offset
         """),
         parameters,
@@ -245,18 +252,36 @@ def list_access_audit(
     texto: str | None = None,
 ) -> list[dict[str, Any]]:
     query = text("""
-            WITH global_audit_access AS (
-                SELECT EXISTS (
+            WITH audit_access AS (
+                SELECT
+                    EXISTS (
                     SELECT 1
                     FROM identidad.usuarios_roles AS user_role
                     JOIN identidad.roles_aplicacion AS app_role
                       ON app_role.id_rol = user_role.id_rol
                     WHERE user_role.id_usuario = :id_usuario
-                      AND app_role.codigo IN (
-                          :auditor_role,
-                          :administrator_role
-                      )
-                ) AS allowed
+                      AND app_role.codigo = :general_administrator_role
+                    ) AS global_access,
+                    EXISTS (
+                        SELECT 1
+                        FROM identidad.usuarios_roles AS user_role
+                        JOIN identidad.roles_aplicacion AS app_role
+                          ON app_role.id_rol = user_role.id_rol
+                        WHERE user_role.id_usuario = :id_usuario
+                          AND app_role.codigo IN (
+                              :auditor_role,
+                              :administrator_role,
+                              :site_administrator_role,
+                              :general_administrator_role
+                          )
+                    ) AS site_access
+            ),
+            requester AS (
+                SELECT employees.id_sede
+                FROM identidad.usuarios AS users
+                JOIN identidad.empleados AS employees
+                  ON employees.id_empleado = users.id_empleado
+                WHERE users.id_usuario = :id_usuario
             )
             SELECT audit.id_auditoria,
                    audit.id_usuario,
@@ -275,18 +300,21 @@ def list_access_audit(
                    audit.correlation_id,
                    audit.detalles,
                    users.nombre_usuario,
-                   employees.nombre_completo
+                   audit_employee.nombre_completo
             FROM identidad.auditoria_accesos AS audit
-            CROSS JOIN global_audit_access AS access
+            CROSS JOIN audit_access AS access
+            CROSS JOIN requester
             LEFT JOIN identidad.usuarios AS users
               ON users.id_usuario = audit.id_usuario
-            LEFT JOIN identidad.empleados AS employees
-              ON employees.id_empleado = users.id_empleado
+            LEFT JOIN identidad.empleados AS audit_employee
+              ON audit_employee.id_empleado = users.id_empleado
             WHERE (
-                    (access.allowed AND
+                    (access.global_access AND
                      (CAST(:id_usuario_filtro AS INTEGER) IS NULL OR audit.id_usuario = CAST(:id_usuario_filtro AS INTEGER)))
                     OR
-                    (NOT access.allowed AND audit.id_usuario = :id_usuario)
+                    (access.site_access AND audit_employee.id_sede = requester.id_sede)
+                    OR
+                    (NOT access.site_access AND audit.id_usuario = :id_usuario)
                   )
               AND (CAST(:microservicio AS TEXT) IS NULL OR audit.microservicio = CAST(:microservicio AS TEXT))
               AND (CAST(:modulo AS TEXT) IS NULL OR audit.modulo = CAST(:modulo AS TEXT))
@@ -314,6 +342,8 @@ def list_access_audit(
             "id_usuario": id_usuario,
             "auditor_role": "auditor",
             "administrator_role": "administrador",
+            "site_administrator_role": "administrador_sede",
+            "general_administrator_role": "administrador_general",
             "id_usuario_filtro": id_usuario_filtro,
             "microservicio": microservicio,
             "modulo": modulo,

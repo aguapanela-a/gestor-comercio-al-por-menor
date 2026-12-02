@@ -1,10 +1,13 @@
 import type { ServiceName } from '../../lib/api'
 import type { FieldDefinition, SelectOption } from '../../components/common/FieldInput'
 import type { TableColumn } from '../../components/common/DataTable'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 
 export interface ResourceDefinition {
   service: ServiceName
   path: string
+  readPermission: string
+  writePermission: string
   idField: string
   title: string
   description: string
@@ -55,6 +58,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   employees: {
     service: 'identidad',
     path: '/employees',
+    readPermission: RBAC_PERMISSIONS.employeesRead,
+    writePermission: RBAC_PERMISSIONS.employeesManage,
     idField: 'id_empleado',
     title: 'Empleados',
     description: 'Directorio de personal registrado en Identidad.',
@@ -88,6 +93,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   users: {
     service: 'identidad',
     path: '/users',
+    readPermission: RBAC_PERMISSIONS.usersRead,
+    writePermission: RBAC_PERMISSIONS.usersManage,
     idField: 'id_usuario',
     title: 'Usuarios',
     description: 'Cuentas de acceso vinculadas a empleados.',
@@ -117,6 +124,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   categories: {
     service: 'catalogo',
     path: '/categories',
+    readPermission: RBAC_PERMISSIONS.catalogRead,
+    writePermission: RBAC_PERMISSIONS.catalogManage,
     idField: 'id_categoria',
     title: 'Categorías',
     description: 'Clasificación de productos del catálogo.',
@@ -142,6 +151,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   products: {
     service: 'catalogo',
     path: '/products',
+    readPermission: RBAC_PERMISSIONS.catalogRead,
+    writePermission: RBAC_PERMISSIONS.catalogManage,
     idField: 'id_producto',
     title: 'Productos',
     description: 'Productos, precios de lista y disponibilidad del catálogo.',
@@ -175,6 +186,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   sites: {
     service: 'organizacion',
     path: '/sedes',
+    readPermission: RBAC_PERMISSIONS.organizationRead,
+    writePermission: RBAC_PERMISSIONS.organizationManage,
     idField: 'id_sede',
     title: 'Sedes',
     description: 'Ubicaciones comerciales y centros de distribución.',
@@ -204,6 +217,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   warehouses: {
     service: 'organizacion',
     path: '/warehouses',
+    readPermission: RBAC_PERMISSIONS.organizationRead,
+    writePermission: RBAC_PERMISSIONS.warehousesManage,
     idField: 'id_almacen',
     title: 'Almacenes',
     description: 'Almacenes asociados a sedes.',
@@ -233,6 +248,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   suppliers: {
     service: 'compras',
     path: '/suppliers',
+    readPermission: RBAC_PERMISSIONS.purchasesRead,
+    writePermission: RBAC_PERMISSIONS.purchasesManage,
     idField: 'id_proveedor',
     title: 'Proveedores',
     description: 'Empresas proveedoras habilitadas para abastecimiento.',
@@ -263,6 +280,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   productSuppliers: {
     service: 'compras',
     path: '/product-suppliers',
+    readPermission: RBAC_PERMISSIONS.purchasesRead,
+    writePermission: RBAC_PERMISSIONS.purchasesManage,
     idField: 'id_producto',
     title: 'Productos por proveedor',
     description: 'Costos de referencia y plazo acordado por producto y proveedor.',
@@ -299,6 +318,8 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
   customers: {
     service: 'ventas',
     path: '/customers',
+    readPermission: RBAC_PERMISSIONS.salesRead,
+    writePermission: RBAC_PERMISSIONS.salesManage,
     idField: 'id_cliente',
     title: 'Clientes',
     description: 'Directorio de clientes para pedidos y facturación.',

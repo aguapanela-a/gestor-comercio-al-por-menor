@@ -179,6 +179,45 @@ def test_partial_transfer_receipt_increments_only_received_delta() -> None:
     assert result["fecha_recepcion"] is None
 
 
+def test_transfer_receipt_inserts_stock_using_partition_key() -> None:
+    transfer = {
+        "id_transferencia": 4,
+        "id_almacen_destino": 2,
+        "estado": "despachada",
+    }
+    db = FakeDatabaseSession(
+        FakeResult([transfer]),
+        FakeResult(
+            [
+                {
+                    "id_producto": 101,
+                    "cantidad_enviada": 5,
+                    "cantidad_recibida": 0,
+                }
+            ]
+        ),
+        FakeResult(),
+        FakeResult(),
+        FakeResult(),
+        FakeResult([transfer]),
+    )
+
+    receive_transfer(
+        db,
+        id_transferencia=4,
+        id_sede_destino=2,
+        received_totals={101: 2},
+    )
+
+    inventory_insert = next(
+        (sql, params)
+        for sql, params in db.statements
+        if "INSERT INTO inventarios.inventarios" in sql
+    )
+    assert "ON CONFLICT (id_sede, id_almacen, id_producto)" in inventory_insert[0]
+    assert inventory_insert[1]["id_sede"] == 2
+
+
 def test_stock_adjustment_sets_absolute_target_under_row_lock() -> None:
     inventory = {
         "id_almacen": 7,
@@ -199,12 +238,13 @@ def test_stock_adjustment_sets_absolute_target_under_row_lock() -> None:
     )
 
     assert "FOR UPDATE" in db.statements[0][0]
-    assert "ON CONFLICT (id_almacen, id_producto)" in db.statements[1][0]
+    assert "ON CONFLICT (id_sede, id_almacen, id_producto)" in db.statements[1][0]
+    assert db.statements[0][1]["id_sede"] == 1
     assert db.statements[1][1]["existencia_objetivo"] == 12
     assert row["existencia_actual"] == 12
 
 
-def test_order_creation_uses_fixed_site_fragment_and_database_sequence() -> None:
+def test_order_creation_uses_parent_table_and_database_sequence() -> None:
     order = {
         "id_pedido": 21,
         "id_sede": 1,
@@ -233,7 +273,8 @@ def test_order_creation_uses_fixed_site_fragment_and_database_sequence() -> None
     )
 
     insert, parameters = db.statements[0]
-    assert "INSERT INTO ventas.pedidos_venta_sede_norte" in insert
+    assert "INSERT INTO ventas.pedidos_venta" in insert
+    assert "pedidos_venta_sede_norte" not in insert
     assert "id_pedido" not in insert.split("VALUES", 1)[0]
     assert parameters["total_registrado"] == Decimal("12.50")
     assert result["id_pedido"] == 21
@@ -249,6 +290,7 @@ def test_return_quantity_cannot_exceed_unreturned_sold_quantity() -> None:
         create_return(
             db,
             id_pedido=21,
+            id_sede=1,
             motivo="Devolución",
             products=[
                 {
@@ -266,7 +308,7 @@ def test_payment_cannot_exceed_locked_order_balance(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "jwt_secret_key", "business-flow-test-key")
-    token = create_access_token({"sub": "1"})
+    token = create_access_token({"sub": "1", "roles": ["administrador_general"]})
     order = {
         "id_pedido": 22,
         "id_sede": 2,

@@ -1,7 +1,7 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import axios from 'axios'
 import { api, errorMessage, TOKEN_KEY, USER_KEY } from '../lib/api'
+import { permissionsFromToken } from './permissions'
 
 export interface AuthUser {
   id_usuario: number
@@ -15,7 +15,9 @@ export interface AuthUser {
 interface AuthContextValue {
   user: AuthUser | null
   token: string | null
+  permissions: readonly string[]
   ready: boolean
+  hasPermission: (permission: string) => boolean
   login: (username: string, password: string) => Promise<void>
   logout: () => void
 }
@@ -37,34 +39,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY))
   const [user, setUser] = useState<AuthUser | null>(readStoredUser)
   const [ready, setReady] = useState(false)
+  const navigateRef = useRef(navigate)
+  const initialTokenRef = useRef(token)
+  const initialVerificationRef = useRef<Promise<AuthUser & { correo: string | null }> | null>(null)
+  const sessionClearedRef = useRef(false)
 
-  const logout = useCallback(() => {
+  const clearSession = useCallback((expired: boolean) => {
+    if (sessionClearedRef.current) return
+    sessionClearedRef.current = true
     sessionStorage.removeItem(TOKEN_KEY)
     sessionStorage.removeItem(USER_KEY)
     setToken(null)
     setUser(null)
-    navigate('/login', { replace: true })
+    setReady(true)
+    navigateRef.current('/login', {
+      replace: true,
+      ...(expired ? { state: { expired: true } } : {}),
+    })
+  }, [])
+
+  const logout = useCallback(() => {
+    clearSession(false)
+  }, [clearSession])
+
+  useEffect(() => {
+    navigateRef.current = navigate
   }, [navigate])
 
   useEffect(() => {
-    const expire = () => {
-      setToken(null)
-      setUser(null)
-      navigate('/login', { replace: true, state: { expired: true } })
-    }
+    const expire = () => clearSession(true)
     window.addEventListener('retail:session-expired', expire)
     return () => window.removeEventListener('retail:session-expired', expire)
-  }, [navigate])
+  }, [clearSession])
 
   useEffect(() => {
     let active = true
-    async function verify() {
-      if (!token) {
+    async function verifyInitialSession() {
+      if (!initialTokenRef.current) {
+        setUser(null)
         setReady(true)
         return
       }
+      setReady(false)
       try {
-        const { data } = await api.identidad.get<AuthUser & { correo: string | null }>('/auth/me')
+        if (!initialVerificationRef.current) {
+          initialVerificationRef.current = api.identidad
+            .get<AuthUser & { correo: string | null }>('/auth/me')
+            .then(({ data }) => data)
+        }
+        const data = await initialVerificationRef.current
         if (active) {
           setUser({
             id_usuario: data.id_usuario,
@@ -76,22 +99,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           })
           sessionStorage.setItem(USER_KEY, JSON.stringify(data))
         }
-      } catch (error) {
-        if (active && !sessionStorage.getItem(TOKEN_KEY)) {
-          setToken(null)
-          setUser(null)
-        } else if (active && axios.isAxiosError(error) && [401, 403].includes(error.response?.status ?? 0)) {
-          logout()
-        }
+      } catch {
+        if (active) clearSession(true)
       } finally {
         if (active) setReady(true)
       }
     }
-    void verify()
+    void verifyInitialSession()
     return () => { active = false }
-  }, [token, logout])
+  }, [clearSession])
 
   const login = useCallback(async (username: string, password: string) => {
+    sessionClearedRef.current = false
+    sessionStorage.removeItem(TOKEN_KEY)
+    sessionStorage.removeItem(USER_KEY)
+    setToken(null)
+    setUser(null)
+    setReady(false)
     try {
       const { data } = await api.identidad.post<{ access_token: string; user: AuthUser }>(
         '/auth/login',
@@ -103,11 +127,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(data.user)
       setReady(true)
     } catch (error) {
+      sessionStorage.removeItem(TOKEN_KEY)
+      sessionStorage.removeItem(USER_KEY)
+      setToken(null)
+      setUser(null)
+      setReady(true)
       throw new Error(errorMessage(error))
     }
   }, [])
 
-  const value = useMemo(() => ({ user, token, ready, login, logout }), [user, token, ready, login, logout])
+  const permissions = useMemo(() => permissionsFromToken(token), [token])
+  const hasPermission = useCallback(
+    (permission: string) => ready && token !== null && permissions.includes(permission),
+    [permissions, ready, token],
+  )
+
+  const value = useMemo(
+    () => ({ user, token, permissions, ready, hasPermission, login, logout }),
+    [user, token, permissions, ready, hasPermission, login, logout],
+  )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 

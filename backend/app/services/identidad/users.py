@@ -4,6 +4,7 @@ from typing import Any, Literal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
+from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -27,9 +28,18 @@ from app.services.identidad.schemas import (
     IdentityUserResponse,
     PasswordChangeRequest,
     UserCreate,
+    UserRoleResponse,
+    UserRoleUpdate,
     UserUpdate,
 )
 from app.shared.audit import set_audit_details
+from app.shared.authorization import (
+    authorize_site_access,
+    claimed_site_id,
+    is_general_admin,
+    require_identity_resource_access,
+    require_permission,
+)
 
 router = APIRouter(
     prefix="/auth",
@@ -40,7 +50,7 @@ router = APIRouter(
 accounts_router = APIRouter(
     prefix="/users",
     tags=["Usuarios"],
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_identity_resource_access())],
 )
 
 
@@ -175,15 +185,28 @@ def read_access_audit(
 
 @accounts_router.get("", response_model=list[IdentityUserResponse])
 def read_users(
+    current_user: dict[str, Any] = Depends(get_current_user),
     id_empleado: Annotated[int | None, Query(gt=0)] = None,
     estado: Annotated[IdentityState | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_identity_db),
 ) -> list[IdentityUserResponse]:
+    authorized_site = None
+    if not is_general_admin(current_user):
+        site_id = claimed_site_id(current_user)
+        if site_id is None:
+            raise HTTPException(status_code=403, detail="No tiene una sede asignada")
+        authorized_site = site_id
+        if id_empleado is not None:
+            employee = get_employee(db, id_empleado)
+            if employee is None:
+                raise HTTPException(status_code=404, detail="Empleado no encontrado")
+            authorize_site_access(current_user, employee["id_sede"])
     rows = list_users(
         db,
         id_empleado=id_empleado,
+        id_sede=authorized_site,
         estado=estado,
         limit=limit,
         offset=offset,
@@ -194,11 +217,15 @@ def read_users(
 @accounts_router.get("/{id_usuario}", response_model=IdentityUserResponse)
 def read_user(
     id_usuario: Annotated[int, Path(gt=0)],
+    current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> IdentityUserResponse:
     row = get_user(db, id_usuario)
     if row is None:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
+    profile = get_user_profile(db, id_usuario)
+    if profile is not None:
+        authorize_site_access(current_user, profile["id_sede"])
     return IdentityUserResponse.model_validate(row)
 
 
@@ -210,11 +237,13 @@ def read_user(
 def add_user(
     data: UserCreate,
     request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> IdentityUserResponse:
     employee = get_employee(db, data.id_empleado)
     if employee is None:
         raise HTTPException(status_code=404, detail="Empleado no encontrado")
+    authorize_site_access(current_user, employee["id_sede"])
     if employee["estado"] != "activo":
         raise HTTPException(status_code=409, detail="El empleado está inactivo")
     try:
@@ -245,9 +274,18 @@ def edit_user(
     id_usuario: Annotated[int, Path(gt=0)],
     data: UserUpdate,
     request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> IdentityUserResponse:
+    if _current_user_id(current_user) == id_usuario:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No puede modificar su propia cuenta",
+        )
     before = get_user(db, id_usuario)
+    profile = get_user_profile(db, id_usuario)
+    if profile is not None:
+        authorize_site_access(current_user, profile["id_sede"])
     values = data.model_dump(exclude_unset=True)
     if any(value is None for value in values.values()):
         raise HTTPException(status_code=422, detail="Los campos no aceptan null")
@@ -274,9 +312,18 @@ def edit_user(
 def deactivate_user(
     id_usuario: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> None:
+    if _current_user_id(current_user) == id_usuario:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No puede modificar su propia cuenta",
+        )
     before = get_user(db, id_usuario)
+    profile = get_user_profile(db, id_usuario)
+    if profile is not None:
+        authorize_site_access(current_user, profile["id_sede"])
     row = update_user(db, id_usuario, {"estado": "inactivo"})
     if row is None:
         db.rollback()
@@ -289,6 +336,79 @@ def deactivate_user(
         before=before,
         after=row,
     )
+
+
+@accounts_router.put(
+    "/{id_usuario}/role",
+    response_model=UserRoleResponse,
+    dependencies=[Depends(require_permission("roles.modificar"))],
+)
+def set_user_role(
+    id_usuario: Annotated[int, Path(gt=0)],
+    data: UserRoleUpdate,
+    request: Request,
+    db: Session = Depends(get_identity_db),
+) -> UserRoleResponse:
+    lock_clause = " FOR UPDATE" if db.get_bind().dialect.name == "postgresql" else ""
+    user = db.execute(
+        text(
+            "SELECT id_usuario FROM identidad.usuarios "
+            f"WHERE id_usuario = :id_usuario{lock_clause}"
+        ),
+        {"id_usuario": id_usuario},
+    ).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
+    role = db.execute(
+        text("""
+            SELECT id_rol, codigo
+            FROM identidad.roles_aplicacion
+            WHERE codigo = :role_code
+        """),
+        {"role_code": data.role_code},
+    ).mappings().first()
+    if role is None:
+        raise HTTPException(status_code=404, detail="Rol no encontrado")
+
+    before_roles = list(
+        db.execute(
+            text("""
+                SELECT role.codigo
+                FROM identidad.usuarios_roles AS user_role
+                JOIN identidad.roles_aplicacion AS role
+                  ON role.id_rol = user_role.id_rol
+                WHERE user_role.id_usuario = :id_usuario
+                ORDER BY role.codigo
+            """),
+            {"id_usuario": id_usuario},
+        ).scalars()
+    )
+    after_roles = [role["codigo"]]
+    if before_roles != after_roles:
+        db.execute(
+            text("DELETE FROM identidad.usuarios_roles WHERE id_usuario = :id_usuario"),
+            {"id_usuario": id_usuario},
+        )
+        db.execute(
+            text("""
+                INSERT INTO identidad.usuarios_roles (id_usuario, id_rol)
+                VALUES (:id_usuario, :id_rol)
+            """),
+            {"id_usuario": id_usuario, "id_rol": role["id_rol"]},
+        )
+        _commit_or_conflict(db)
+        set_audit_details(
+            request,
+            object_type="identidad.usuarios_roles",
+            object_id=id_usuario,
+            before={"roles": before_roles},
+            after={"roles": after_roles},
+        )
+    else:
+        db.rollback()
+
+    return UserRoleResponse(id_usuario=id_usuario, role_code=role["codigo"])
 
 
 __all__ = ["accounts_router", "router"]

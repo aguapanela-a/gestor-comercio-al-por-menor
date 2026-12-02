@@ -22,6 +22,7 @@ from app.services.inventarios.schemas import (
     StockMinimumUpdate,
 )
 from app.shared.audit import set_audit_details
+from app.shared.authorization import authorize_site_access, claimed_site_id, is_general_admin
 from app.shared.clients import request_service
 from app.shared.exceptions import RemoteServiceError
 from app.shared.transactions import set_local_transaction_timeouts
@@ -64,6 +65,11 @@ def _validate_remote_resource(
                 status_code=422,
                 detail="La referencia indicada no existe",
             ) from None
+        if error.status_code == 403:
+            raise HTTPException(
+                status_code=403,
+                detail=f"No tiene acceso a la referencia en {service}",
+            ) from None
 
         raise HTTPException(
             status_code=503 if error.status_code == 503 else 502,
@@ -87,6 +93,7 @@ def _validate_remote_resource(
 
 @router.get("", response_model=list[InventoryResponse])
 def read_stock(
+    current_user: dict = Depends(get_current_user),
     id_producto: Annotated[int | None, Query(gt=0)] = None,
     id_sede: Annotated[int | None, Query(gt=0)] = None,
     id_almacen: Annotated[int | None, Query(gt=0)] = None,
@@ -95,6 +102,12 @@ def read_stock(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_inventarios_db),
 ) -> list[InventoryResponse]:
+    if id_sede is not None:
+        authorize_site_access(current_user, id_sede)
+    elif not is_general_admin(current_user):
+        id_sede = claimed_site_id(current_user)
+        if id_sede is None:
+            raise HTTPException(status_code=403, detail="No tiene una sede asignada")
     rows = list_inventory(
         db,
         id_producto=id_producto,
@@ -119,6 +132,7 @@ def read_stock(
 def set_stock_quantity(
     data: StockAdjustment,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_inventarios_db),
 ) -> InventoryResponse:
     _validate_remote_resource(
@@ -138,6 +152,7 @@ def set_stock_quantity(
         "id_almacen",
         require_active=True,
     )
+    authorize_site_access(current_user, warehouse["id_sede"])
 
     before_rows = list_inventory(
         db,
@@ -185,6 +200,7 @@ def set_stock_quantity(
 def set_stock_minimum(
     data: StockMinimumUpdate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_inventarios_db),
 ) -> InventoryResponse:
     _validate_remote_resource(
@@ -195,22 +211,23 @@ def set_stock_minimum(
         "id_producto",
     )
 
-    before_rows = list_inventory(
-        db,
-        id_producto=data.id_producto,
-        id_sede=None,
-        id_almacen=data.id_almacen,
-        below_minimum=None,
-        limit=1,
-        offset=0,
-    )
-
-    _validate_remote_resource(
+    warehouse = _validate_remote_resource(
         request,
         "organizacion",
         f"/warehouses/{data.id_almacen}",
         data.id_almacen,
         "id_almacen",
+    )
+    authorize_site_access(current_user, warehouse["id_sede"])
+
+    before_rows = list_inventory(
+        db,
+        id_producto=data.id_producto,
+        id_sede=warehouse["id_sede"],
+        id_almacen=data.id_almacen,
+        below_minimum=None,
+        limit=1,
+        offset=0,
     )
 
     try:
@@ -256,8 +273,10 @@ def set_stock_minimum(
 def dispatch_paid_order(
     data: SalesDispatchCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_inventarios_db),
 ) -> dict:
+    authorize_site_access(current_user, data.id_sede)
     warehouse = _validate_remote_resource(
         request,
         "organizacion",
@@ -333,8 +352,10 @@ def dispatch_paid_order(
 def register_returned_order_stock(
     data: SalesReturnCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_inventarios_db),
 ) -> dict:
+    authorize_site_access(current_user, data.id_sede)
     warehouse = _validate_remote_resource(
         request,
         "organizacion",

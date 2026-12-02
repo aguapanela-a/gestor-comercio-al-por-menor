@@ -5,6 +5,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.services.ventas.dependencies import get_ventas_db
+from app.core.security import get_current_user
 from app.services.ventas.repositories import (
     create_return,
     get_order,
@@ -23,6 +24,7 @@ from app.shared.clients import request_service
 from app.shared.exceptions import RemoteServiceError
 from app.shared.transactions import set_local_transaction_timeouts
 from app.shared.audit import set_audit_details
+from app.shared.authorization import authorize_site_access
 
 router = APIRouter(tags=["Devoluciones"])
 
@@ -58,6 +60,7 @@ def request_return(
     id_pedido: Annotated[int, Path(gt=0)],
     data: ReturnCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> ReturnResponse:
     for item in data.productos:
@@ -68,12 +71,14 @@ def request_return(
         if order is None:
             db.rollback()
             raise HTTPException(status_code=404, detail="Pedido no encontrado")
+        authorize_site_access(current_user, order["id_sede"])
         if order["estado"] not in ("completado", "devolucion"):
             db.rollback()
             raise HTTPException(status_code=409, detail="El pedido no admite devoluciones")
         row = create_return(
             db,
             id_pedido=id_pedido,
+            id_sede=order["id_sede"],
             motivo=data.motivo,
             products=[
                 {
@@ -121,10 +126,13 @@ def request_return(
 )
 def read_order_returns(
     id_pedido: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> list[ReturnResponse]:
-    if get_order(db, id_pedido) is None:
+    order = get_order(db, id_pedido)
+    if order is None:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
+    authorize_site_access(current_user, order["id_sede"])
     rows = list_returns(db, id_pedido)
     return [ReturnResponse.model_validate(row) for row in rows]
 
@@ -135,11 +143,16 @@ def read_order_returns(
 )
 def read_return(
     id_devolucion: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> ReturnResponse:
     row = get_return(db, id_devolucion)
     if row is None:
         raise HTTPException(status_code=404, detail="Devolución no encontrada")
+    order = get_order(db, row["id_pedido"])
+    if order is None:
+        raise HTTPException(status_code=404, detail="Pedido no encontrado")
+    authorize_site_access(current_user, order["id_sede"])
     return ReturnResponse.model_validate(row)
 
 
@@ -149,10 +162,16 @@ def read_return(
 )
 def read_return_details(
     id_devolucion: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> list[ReturnDetailResponse]:
-    if get_return(db, id_devolucion) is None:
+    return_row = get_return(db, id_devolucion)
+    if return_row is None:
         raise HTTPException(status_code=404, detail="Devolución no encontrada")
+    order = get_order(db, return_row["id_pedido"])
+    if order is None:
+        raise HTTPException(status_code=404, detail="Pedido no encontrado")
+    authorize_site_access(current_user, order["id_sede"])
     rows = list_return_details(db, id_devolucion)
     return [ReturnDetailResponse.model_validate(row) for row in rows]
 
@@ -161,18 +180,32 @@ def read_return_details(
 def approve_return(
     id_devolucion: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> ReturnResponse:
-    return _resolve_return(id_devolucion, approve=True, request=request, db=db)
+    return _resolve_return(
+        id_devolucion,
+        approve=True,
+        request=request,
+        current_user=current_user,
+        db=db,
+    )
 
 
 @router.post("/returns/{id_devolucion}/reject", response_model=ReturnResponse)
 def reject_return(
     id_devolucion: Annotated[int, Path(gt=0)],
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> ReturnResponse:
-    return _resolve_return(id_devolucion, approve=False, request=request, db=db)
+    return _resolve_return(
+        id_devolucion,
+        approve=False,
+        request=request,
+        current_user=current_user,
+        db=db,
+    )
 
 
 def _resolve_return(
@@ -180,9 +213,14 @@ def _resolve_return(
     *,
     approve: bool,
     request: Request,
+    current_user: dict,
     db: Session,
 ) -> ReturnResponse:
     before = get_return(db, id_devolucion)
+    if before is not None:
+        order_for_access = get_order(db, before["id_pedido"])
+        if order_for_access is not None:
+            authorize_site_access(current_user, order_for_access["id_sede"])
     try:
         set_local_transaction_timeouts(db)
         row = resolve_return(db, id_devolucion=id_devolucion, approve=approve)

@@ -1,14 +1,15 @@
 import { LogOut, Menu, Store, X } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useState } from 'react'
-import { navigationGroups, routeTitles } from '../app/navigation'
+import { navigationFor, routeTitles } from '../app/navigation'
 import { useAuth } from '../auth/AuthProvider'
 
 export function PrivateLayout() {
-  const { user, logout } = useAuth()
+  const { user, logout, hasPermission } = useAuth()
   const location = useLocation()
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const pageTitle = routeTitles.get(location.pathname) ?? 'Inicio'
+  const visibleGroups = navigationFor(hasPermission)
 
   return (
     <div className="app-shell">
@@ -20,7 +21,7 @@ export function PrivateLayout() {
           <button type="button" className="icon-button sidebar-close" aria-label="Cerrar menú" onClick={() => setSidebarOpen(false)}><X size={18} /></button>
         </div>
         <nav className="side-nav" aria-label="Navegación principal">
-          {navigationGroups.map((group) => (
+          {visibleGroups.map((group) => (
             <section className="nav-group" key={group.label}>
               <span className="nav-heading">{group.label}</span>
               {group.items.map(({ label, path, icon: Icon }) => (

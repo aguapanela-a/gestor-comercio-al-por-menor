@@ -23,6 +23,8 @@ from app.shared.clients import request_service
 from app.shared.exceptions import RemoteServiceError
 from app.shared.transactions import set_local_transaction_timeouts
 from app.shared.audit import set_audit_details
+from app.core.security import get_current_user
+from app.shared.authorization import authorize_site_access, claimed_site_id, is_general_admin
 
 router = APIRouter(prefix="/orders", tags=["Pedidos"])
 
@@ -72,8 +74,10 @@ def _bearer_token(request: Request) -> str:
 def add_order(
     data: OrderCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> OrderResponse:
+    authorize_site_access(current_user, data.id_sede)
     site = _validate_remote_resource(
         request,
         service="organizacion",
@@ -194,7 +198,8 @@ def add_order(
 
 @router.get("", response_model=list[OrderResponse])
 def read_orders(
-    id_sede: Annotated[int | None, Query(ge=1, le=4)] = None,
+    current_user: dict = Depends(get_current_user),
+    id_sede: Annotated[int | None, Query(gt=0)] = None,
     id_almacen: Annotated[int | None, Query(gt=0)] = None,
     id_cliente: Annotated[int | None, Query(gt=0)] = None,
     id_empleado: Annotated[int | None, Query(gt=0)] = None,
@@ -205,6 +210,12 @@ def read_orders(
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
     db: Session = Depends(get_ventas_db),
 ) -> list[OrderResponse]:
+    if id_sede is not None:
+        authorize_site_access(current_user, id_sede)
+    elif not is_general_admin(current_user):
+        id_sede = claimed_site_id(current_user)
+        if id_sede is None:
+            raise HTTPException(status_code=403, detail="No tiene una sede asignada")
     if fecha_desde is not None and fecha_hasta is not None and fecha_hasta < fecha_desde:
         raise HTTPException(status_code=422, detail="El rango de fechas no es válido")
     rows = list_orders(
@@ -225,20 +236,25 @@ def read_orders(
 @router.get("/{id_pedido}", response_model=OrderResponse)
 def read_order(
     id_pedido: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> OrderResponse:
     row = get_order(db, id_pedido)
     if row is None:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
+    authorize_site_access(current_user, row["id_sede"])
     return OrderResponse.model_validate(row)
 
 
 @router.get("/{id_pedido}/details", response_model=list[OrderDetailResponse])
 def read_order_details(
     id_pedido: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> list[OrderDetailResponse]:
-    if get_order(db, id_pedido) is None:
+    order = get_order(db, id_pedido)
+    if order is None:
         raise HTTPException(status_code=404, detail="Pedido no encontrado")
-    rows = list_order_details(db, id_pedido)
+    authorize_site_access(current_user, order["id_sede"])
+    rows = list_order_details(db, id_pedido, order["id_sede"])
     return [OrderDetailResponse.model_validate(row) for row in rows]

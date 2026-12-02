@@ -58,6 +58,10 @@ class ReportViewNotFound(LookupError):
     pass
 
 
+class ReportSiteFilterNotSupported(LookupError):
+    pass
+
+
 class ReportViewCatalog:
     def __init__(self, connection: Connection[Any]) -> None:
         self._connection = connection
@@ -78,7 +82,12 @@ class ReportViewCatalog:
             for view in views
         ]
 
-    def get_view_rows(self, view_name: str) -> list[dict[str, Any]]:
+    def get_view_rows(
+        self,
+        view_name: str,
+        *,
+        id_sede: int | None = None,
+    ) -> list[dict[str, Any]]:
         with self._connection.cursor() as cursor:
             cursor.execute(_VIEW_LOOKUP_QUERY, (REPORTS_SCHEMA, view_name))
             if cursor.fetchone() is None:
@@ -89,13 +98,32 @@ class ReportViewCatalog:
                 sql.Identifier(view_name),
             )
             try:
-                cursor.execute(query)
+                cursor.execute(query + sql.SQL(" LIMIT 0"))
+                columns = {description.name for description in cursor.description or ()}
+                if id_sede is not None:
+                    if "id_sede" in columns:
+                        scoped_query = query + sql.SQL(" WHERE id_sede = %s")
+                        parameters = (id_sede,)
+                    elif {"id_sede_origen", "id_sede_destino"} <= columns:
+                        scoped_query = query + sql.SQL(
+                            " WHERE id_sede_origen = %s OR id_sede_destino = %s"
+                        )
+                        parameters = (id_sede, id_sede)
+                    else:
+                        raise ReportSiteFilterNotSupported(view_name)
+                else:
+                    scoped_query = query
+                    parameters = ()
+                cursor.execute(scoped_query, parameters)
+            except ReportSiteFilterNotSupported:
+                raise
             except (InsufficientPrivilege, UndefinedTable) as error:
                 raise ReportViewNotFound(view_name) from error
 
-            rows = cursor.fetchall()
             if cursor.description is None:
                 return []
+
+            rows = cursor.fetchall()
             columns = [description.name for description in cursor.description]
 
         return [

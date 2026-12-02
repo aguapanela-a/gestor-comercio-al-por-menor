@@ -9,6 +9,8 @@ import { Modal } from '../../components/common/Modal'
 import { Notice } from '../../components/common/Notice'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StatusBadge } from '../../components/common/StatusBadge'
+import { useAuth } from '../../auth/AuthProvider'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 
 type Row = Record<string, unknown>
 type Product = { id_producto: number; nombre: string; sku: string; estado: string; precio_lista?: number }
@@ -29,6 +31,8 @@ const orderFields: FieldDefinition[] = [
 ]
 
 export function PurchasesPage({ view = 'orders' }: { view?: 'orders' | 'receipts' }) {
+  const { hasPermission } = useAuth()
+  const canManagePurchases = hasPermission(RBAC_PERMISSIONS.purchasesManage)
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -139,10 +143,10 @@ export function PurchasesPage({ view = 'orders' }: { view?: 'orders' | 'receipts
         render: (row) => (
           <div className="row-actions">
             <button type="button" className="icon-button" title="Ver detalle" aria-label="Ver detalle" onClick={() => void showOrder(row)}><Eye size={16} /></button>
-            {['pendiente', 'recibida_parcial'].includes(String(row.estado)) && (
+            {canManagePurchases && ['pendiente', 'recibida_parcial'].includes(String(row.estado)) && (
               <button type="button" className="icon-button icon-success" title="Registrar recepción" aria-label="Registrar recepción" onClick={() => { setSelectedOrder(row); void showOrder(row).then(startReceipt) }}><PackageCheck size={16} /></button>
             )}
-            {row.estado === 'pendiente' && (
+            {canManagePurchases && row.estado === 'pendiente' && (
               <button type="button" className="icon-button icon-danger" title="Cancelar orden" aria-label="Cancelar orden" onClick={() => void cancelOrder(row)}><XCircle size={16} /></button>
             )}
           </div>
@@ -163,7 +167,7 @@ export function PurchasesPage({ view = 'orders' }: { view?: 'orders' | 'receipts
         eyebrow="Compras"
         title={view === 'orders' ? 'Órdenes de compra' : 'Recepciones'}
         description={view === 'orders' ? 'Órdenes y cumplimiento de cantidades por producto.' : 'Historial de recepciones registradas y sus líneas.'}
-        action={view === 'orders' ? <button className="button button-primary" onClick={() => setModal('create')}><Plus size={17} /> Nueva orden</button> : undefined}
+        action={view === 'orders' && canManagePurchases ? <button className="button button-primary" onClick={() => setModal('create')}><Plus size={17} /> Nueva orden</button> : undefined}
       />
       {notice && <Notice kind={notice.kind} onDismiss={() => setNotice(null)}>{notice.text}</Notice>}
       <div className="filter-bar">
@@ -183,7 +187,7 @@ export function PurchasesPage({ view = 'orders' }: { view?: 'orders' | 'receipts
         onPrevious={() => setOffset((current) => Math.max(0, current - limit))}
         onNext={() => setOffset((current) => current + limit)}
       />
-      {modal === 'create' && (
+      {modal === 'create' && canManagePurchases && (
         <CreatePurchaseOrderModal
           onClose={() => setModal(null)}
           onCreated={async () => {
@@ -207,12 +211,12 @@ export function PurchasesPage({ view = 'orders' }: { view?: 'orders' | 'receipts
             rows={lines as unknown as Row[]}
             loading={false}
           />
-          {['pendiente', 'recibida_parcial'].includes(String(selectedOrder.estado)) && (
+          {canManagePurchases && ['pendiente', 'recibida_parcial'].includes(String(selectedOrder.estado)) && (
             <div className="form-actions"><button className="button button-primary" onClick={startReceipt}><PackageCheck size={17} /> Registrar recepción</button></div>
           )}
         </Modal>
       )}
-      {modal === 'receive' && selectedOrder && (
+      {modal === 'receive' && canManagePurchases && selectedOrder && (
         <Modal title={`Recepción de orden #${selectedOrder.id_orden_compra}`} description="Ingresa la cantidad total recibida hasta ahora por producto. Repetir los mismos totales no duplica movimientos." onClose={() => !saving && setModal(null)}>
           <form className="receive-list" onSubmit={(event) => void submitReceipt(event)}>
             {lines.map((line) => (

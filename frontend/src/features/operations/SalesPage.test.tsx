@@ -3,9 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import { SalesPage } from './SalesPage'
 
-const { mockGet, mockPost } = vi.hoisted(() => ({
+const { mockGet, mockPost, mockHasPermission } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
+  mockHasPermission: vi.fn(),
 }))
 
 vi.mock('../../lib/api', () => {
@@ -20,6 +21,10 @@ vi.mock('../../lib/api', () => {
   }
 })
 
+vi.mock('../../auth/AuthProvider', () => ({
+  useAuth: () => ({ hasPermission: mockHasPermission }),
+}))
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
@@ -28,6 +33,8 @@ afterEach(() => {
 beforeEach(() => {
   mockGet.mockReset()
   mockPost.mockReset()
+  mockHasPermission.mockReset()
+  mockHasPermission.mockReturnValue(true)
   vi.spyOn(window, 'confirm').mockReturnValue(true)
 })
 
@@ -82,5 +89,44 @@ describe('SalesPage return resolution', () => {
     })
 
     window.removeEventListener('retail:inventory-updated', invalidation)
+  })
+
+  it('hides sales mutations from a read-only user while keeping payment details available', async () => {
+    mockHasPermission.mockReturnValue(false)
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/orders') {
+        return Promise.resolve({
+          data: [{
+            id_pedido: 22,
+            id_sede: 4,
+            id_almacen: 8,
+            id_cliente: 15,
+            id_empleado: 5,
+            fecha_pedido: '2026-01-02',
+            estado: 'completado',
+            total_registrado: 10,
+          }],
+        })
+      }
+      if (path === '/orders/22/payments') return Promise.resolve({ data: [] })
+      if (path === '/orders/22/balance') {
+        return Promise.resolve({ data: { total_registrado: 10, total_pagado: 0, saldo_pendiente: 10 } })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${path}`))
+    })
+
+    render(
+      <MemoryRouter>
+        <SalesPage view="orders" />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByRole('button', { name: 'Pagos' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Nuevo pedido' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Pagos' }))
+
+    expect(await screen.findByText('Pagos del pedido #22')).toBeTruthy()
+    expect(screen.queryByLabelText('Valor del pago')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Solicitar devolución' })).toBeNull()
   })
 })

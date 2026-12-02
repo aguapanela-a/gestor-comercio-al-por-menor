@@ -55,11 +55,16 @@ def adjust_inventory(
         text("""
             SELECT id_almacen
             FROM inventarios.inventarios
-            WHERE id_almacen = :id_almacen
+            WHERE id_sede = :id_sede
+              AND id_almacen = :id_almacen
               AND id_producto = :id_producto
             FOR UPDATE
         """),
-        {"id_almacen": id_almacen, "id_producto": id_producto},
+        {
+            "id_sede": id_sede,
+            "id_almacen": id_almacen,
+            "id_producto": id_producto,
+        },
     ).first()
     row = db.execute(
         text("""
@@ -67,10 +72,9 @@ def adjust_inventory(
                 (id_almacen, id_producto, id_sede, existencia_actual)
             VALUES
                 (:id_almacen, :id_producto, :id_sede, :existencia_objetivo)
-            ON CONFLICT (id_almacen, id_producto)
+            ON CONFLICT (id_sede, id_almacen, id_producto)
             DO UPDATE SET
                 existencia_actual = EXCLUDED.existencia_actual,
-                id_sede = EXCLUDED.id_sede,
                 fecha_actualizacion = CURRENT_TIMESTAMP
             RETURNING id_almacen, id_producto, id_sede, existencia_actual,
                       stock_minimo, fecha_actualizacion
@@ -257,11 +261,13 @@ def receive_transfer(
             text("""
                 SELECT existencia_actual
                 FROM inventarios.inventarios
-                WHERE id_almacen = :id_almacen
+                WHERE id_sede = :id_sede
+                  AND id_almacen = :id_almacen
                   AND id_producto = :id_producto
                 FOR UPDATE
             """),
             {
+                "id_sede": id_sede_destino,
                 "id_almacen": transfer["id_almacen_destino"],
                 "id_producto": id_producto,
             },
@@ -272,11 +278,10 @@ def receive_transfer(
                     INSERT INTO inventarios.inventarios
                         (id_almacen, id_producto, id_sede, existencia_actual)
                     VALUES (:id_almacen, :id_producto, :id_sede, :delta)
-                    ON CONFLICT (id_almacen, id_producto)
+                    ON CONFLICT (id_sede, id_almacen, id_producto)
                     DO UPDATE SET
                         existencia_actual = inventarios.inventarios.existencia_actual
                             + EXCLUDED.existencia_actual,
-                        id_sede = EXCLUDED.id_sede,
                         fecha_actualizacion = CURRENT_TIMESTAMP
                 """),
                 {
@@ -291,9 +296,9 @@ def receive_transfer(
                 text("""
                     UPDATE inventarios.inventarios
                     SET existencia_actual = existencia_actual + :delta,
-                        id_sede = :id_sede,
                         fecha_actualizacion = CURRENT_TIMESTAMP
-                    WHERE id_almacen = :id_almacen
+                    WHERE id_sede = :id_sede
+                      AND id_almacen = :id_almacen
                       AND id_producto = :id_producto
                 """),
                 {
@@ -388,6 +393,7 @@ def list_transfers(
     *,
     estado: str | None,
     id_almacen: int | None,
+    id_almacenes: list[int] | None = None,
     limit: int,
     offset: int,
 ) -> list[dict[str, Any]]:
@@ -401,6 +407,19 @@ def list_transfers(
             "(id_almacen_origen = :id_almacen OR id_almacen_destino = :id_almacen)"
         )
         parameters["id_almacen"] = id_almacen
+    elif id_almacenes is not None:
+        if not id_almacenes:
+            return []
+        warehouse_parameters: list[str] = []
+        for index, warehouse_id in enumerate(id_almacenes):
+            parameter = f"warehouse_{index}"
+            warehouse_parameters.append(f":{parameter}")
+            parameters[parameter] = warehouse_id
+        warehouses = ", ".join(warehouse_parameters)
+        conditions.append(
+            "(id_almacen_origen IN (" + warehouses + ") "
+            "OR id_almacen_destino IN (" + warehouses + "))"
+        )
     where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     rows = db.execute(
         text(f"""

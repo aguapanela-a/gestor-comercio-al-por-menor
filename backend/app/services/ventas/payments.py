@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.services.ventas.dependencies import get_ventas_db
+from app.core.security import get_current_user
 from app.services.ventas.repositories import (
     create_payment,
     get_order,
@@ -24,6 +25,7 @@ from app.shared.audit import set_audit_details
 from app.shared.clients import request_service
 from app.shared.exceptions import RemoteServiceError
 from app.shared.transactions import set_local_transaction_timeouts
+from app.shared.authorization import authorize_site_access
 
 
 router = APIRouter(prefix="/orders", tags=["Pagos"])
@@ -95,6 +97,7 @@ def add_order_payment(
     id_pedido: Annotated[int, Path(gt=0)],
     data: PaymentCreate,
     request: Request,
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> PaymentResponse:
     try:
@@ -107,6 +110,7 @@ def add_order_payment(
                 status_code=404,
                 detail="Pedido no encontrado",
             )
+        authorize_site_access(current_user, order["id_sede"])
 
         if order["estado"] not in ("pendiente", "completado"):
             raise HTTPException(
@@ -118,6 +122,7 @@ def add_order_payment(
             db,
             id_pedido,
             order["total_registrado"],
+            order["id_sede"],
         )
 
         before = {
@@ -140,12 +145,13 @@ def add_order_payment(
         row = create_payment(
             db,
             id_pedido=id_pedido,
+            id_sede=order["id_sede"],
             valor=data.valor,
             medio_pago=data.medio_pago,
         )
 
         if data.valor == balance:
-            details = list_order_details(db, id_pedido)
+            details = list_order_details(db, id_pedido, order["id_sede"])
 
             if not details:
                 raise HTTPException(
@@ -210,15 +216,18 @@ def add_order_payment(
 )
 def read_order_payments(
     id_pedido: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> list[PaymentResponse]:
-    if get_order(db, id_pedido) is None:
+    order = get_order(db, id_pedido)
+    if order is None:
         raise HTTPException(
             status_code=404,
             detail="Pedido no encontrado",
         )
+    authorize_site_access(current_user, order["id_sede"])
 
-    rows = list_payments(db, id_pedido)
+    rows = list_payments(db, id_pedido, order["id_sede"])
 
     return [
         PaymentResponse.model_validate(row)
@@ -232,6 +241,7 @@ def read_order_payments(
 )
 def read_order_balance(
     id_pedido: Annotated[int, Path(gt=0)],
+    current_user: dict = Depends(get_current_user),
     db: Session = Depends(get_ventas_db),
 ) -> OrderBalanceResponse:
     order = get_order(db, id_pedido)
@@ -241,11 +251,13 @@ def read_order_balance(
             status_code=404,
             detail="Pedido no encontrado",
         )
+    authorize_site_access(current_user, order["id_sede"])
 
     balance = order_balance(
         db,
         id_pedido,
         order["total_registrado"],
+        order["id_sede"],
     )
 
     return OrderBalanceResponse(

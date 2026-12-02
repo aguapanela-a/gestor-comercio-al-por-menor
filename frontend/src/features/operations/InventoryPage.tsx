@@ -9,6 +9,8 @@ import { Modal } from '../../components/common/Modal'
 import { Notice } from '../../components/common/Notice'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StatusBadge } from '../../components/common/StatusBadge'
+import { useAuth } from '../../auth/AuthProvider'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 
 type Row = Record<string, unknown>
 type TransferLine = { id_transferencia: number; id_producto: number; cantidad_enviada: number; cantidad_recibida: number | null }
@@ -21,6 +23,8 @@ const stockFilters: FieldDefinition[] = [
 ]
 
 export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 'transfers' }) {
+  const { hasPermission } = useAuth()
+  const canOperateInventory = hasPermission(RBAC_PERMISSIONS.inventoryOperate)
   const [rows, setRows] = useState<Row[]>([])
   const [loading, setLoading] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -163,13 +167,13 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
         render: (row) => (
           <div className="row-actions">
             <button type="button" className="icon-button" title="Ver detalle" aria-label="Ver detalle" onClick={() => void showTransfer(row)}><Eye size={16} /></button>
-            {row.estado === 'solicitada' && (
+            {canOperateInventory && row.estado === 'solicitada' && (
               <>
                 <button type="button" className="icon-button icon-success" title="Despachar" aria-label="Despachar" onClick={() => void performTransferAction('dispatch', row)}><ArrowDownToLine size={16} /></button>
                 <button type="button" className="icon-button icon-danger" title="Cancelar" aria-label="Cancelar" onClick={() => void performTransferAction('cancel', row)}><XCircle size={16} /></button>
               </>
             )}
-            {row.estado === 'despachada' && (
+            {canOperateInventory && row.estado === 'despachada' && (
               <button type="button" className="icon-button icon-success" title="Recibir" aria-label="Recibir" onClick={() => void startTransferReceipt(row)}><PackagePlus size={16} /></button>
             )}
           </div>
@@ -192,9 +196,9 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
         eyebrow="Inventarios"
         title={title}
         description={view === 'transfers' ? 'Movimientos entre almacenes con despacho y recepción controlados.' : 'Existencias registradas por sede, almacén y producto.'}
-        action={view === 'transfers'
+        action={view === 'transfers' && canOperateInventory
           ? <button className="button button-primary" onClick={() => setModal('createTransfer')}><Plus size={17} /> Nueva transferencia</button>
-          : view === 'stock'
+          : view === 'stock' && canOperateInventory
             ? <button className="button button-primary" onClick={() => setModal('adjust')}><PackagePlus size={17} /> Ajustar existencia</button>
             : undefined}
       />
@@ -234,7 +238,7 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
         onPrevious={() => setOffset((current) => Math.max(0, current - limit))}
         onNext={() => setOffset((current) => current + limit)}
       />
-      {modal === 'adjust' && (
+      {modal === 'adjust' && canOperateInventory && (
         <Modal title="Ajustar existencia" description="Se establece la cantidad actual. No se registra un historial de ajustes en el esquema." onClose={() => !saving && setModal(null)}>
           <form className="form-grid" onSubmit={(event) => void submitAdjustment(event)}>
             <FieldInput field={{ name: 'id_almacen', label: 'Almacén', type: 'select', required: true, remote: { service: 'organizacion', path: '/warehouses', value: 'id_almacen', label: 'nombre', params: { estado: 'activo' } } }} value={adjustFields.id_almacen} onChange={(value) => setAdjustFields((current) => ({ ...current, id_almacen: value }))} />
@@ -244,7 +248,7 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
           </form>
         </Modal>
       )}
-      {modal === 'createTransfer' && (
+      {modal === 'createTransfer' && canOperateInventory && (
         <CreateTransferModal
           onClose={() => setModal(null)}
           onError={reportError}
@@ -265,10 +269,10 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
             ]}
             rows={transferLines as unknown as Row[]}
           />
-          {selectedTransfer.estado === 'despachada' && <div className="form-actions"><button type="button" className="button button-primary" onClick={() => setModal('receive')}><PackagePlus size={16} /> Registrar recepción</button></div>}
+          {canOperateInventory && selectedTransfer.estado === 'despachada' && <div className="form-actions"><button type="button" className="button button-primary" onClick={() => setModal('receive')}><PackagePlus size={16} /> Registrar recepción</button></div>}
         </Modal>
       )}
-      {modal === 'receive' && selectedTransfer && (
+      {modal === 'receive' && canOperateInventory && selectedTransfer && (
         <Modal title={`Recepción de transferencia #${selectedTransfer.id_transferencia}`} description="Indica las cantidades totales recibidas por producto. Solo se sumará la diferencia respecto a lo registrado." onClose={() => !saving && setModal(null)}>
           <form className="receive-list" onSubmit={(event) => void submitReceive(event)}>
             {transferLines.map((line) => (

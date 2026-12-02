@@ -1,5 +1,6 @@
 import { Pencil, Plus, RefreshCw, Search, ShieldCheck, UserRoundX } from 'lucide-react'
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { Navigate } from 'react-router-dom'
 import { api, errorMessage } from '../../lib/api'
 import { displayDate, displayValue, money } from '../../lib/format'
 import { DataTable, type TableColumn } from '../../components/common/DataTable'
@@ -9,6 +10,7 @@ import { Notice } from '../../components/common/Notice'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StatusBadge } from '../../components/common/StatusBadge'
 import { resourceDefinitions, type ResourceDefinition } from './config'
+import { useAuth } from '../../auth/AuthProvider'
 
 type DataRow = Record<string, unknown>
 
@@ -27,8 +29,10 @@ function fieldsForForm(fields: FieldDefinition[], editing: boolean) {
 }
 
 export function ResourcePage({ resourceKey }: { resourceKey: string }) {
+  const { hasPermission } = useAuth()
   const definition = resourceDefinitions[resourceKey]
   if (!definition) return <p>El recurso solicitado no está configurado.</p>
+  if (!hasPermission(definition.readPermission)) return <Navigate to="/" replace />
   return <ResourceView key={resourceKey} definition={definition} resourceKey={resourceKey} />
 }
 
@@ -39,6 +43,8 @@ function ResourceView({
   definition: ResourceDefinition
   resourceKey: string
 }) {
+  const { hasPermission } = useAuth()
+  const canWrite = hasPermission(definition.writePermission)
   const [rows, setRows] = useState<DataRow[]>([])
   const [loading, setLoading] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -79,7 +85,7 @@ function ResourceView({
     ...column,
     render: (row: DataRow) => formatCell(String(column.key), row[String(column.key)]),
   }))
-  if (definition.actions !== false && (definition.update || definition.deactivate)) {
+  if (canWrite && definition.actions !== false && (definition.update || definition.deactivate)) {
     columns.push({
       key: '__actions',
       label: 'Acciones',
@@ -179,7 +185,7 @@ function ResourceView({
         eyebrow={resourceKey.startsWith('identity') ? 'Identidad' : undefined}
         title={definition.title}
         description={definition.description}
-        action={definition.create ? (
+        action={definition.create && canWrite ? (
           <button type="button" className="button button-primary" onClick={openCreate}>
             <Plus size={17} /> Nuevo {definition.singular}
           </button>
@@ -229,7 +235,7 @@ function ResourceView({
         onPrevious={() => setOffset((current) => Math.max(0, current - limit))}
         onNext={() => setOffset((current) => current + limit)}
       />
-      {showForm && (
+      {showForm && canWrite && (
         <Modal
           title={`${editing ? 'Editar' : 'Crear'} ${definition.singular}`}
           description="Los campos se validan de acuerdo con la API correspondiente."

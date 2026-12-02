@@ -73,6 +73,31 @@ def login(
             },
         )
 
+    role_permissions = list(
+        db.execute(
+            text("""
+                SELECT role.codigo AS role_code,
+                       permission.codigo AS permission_code
+                FROM identidad.usuarios_roles AS user_role
+                JOIN identidad.roles_aplicacion AS role
+                  ON role.id_rol = user_role.id_rol
+                LEFT JOIN identidad.roles_permisos AS role_permission
+                  ON role_permission.id_rol = role.id_rol
+                LEFT JOIN identidad.permisos_aplicacion AS permission
+                  ON permission.id_permiso = role_permission.id_permiso
+                WHERE user_role.id_usuario = :id_usuario
+                ORDER BY role.codigo, permission.codigo
+            """),
+            {"id_usuario": user["id_usuario"]},
+        ).mappings()
+    )
+    roles = sorted({row["role_code"] for row in role_permissions})
+    permissions = sorted({
+        row["permission_code"]
+        for row in role_permissions
+        if row["permission_code"] is not None
+    })
+
     token = create_access_token(
         {
             "sub": str(user["id_usuario"]),
@@ -80,6 +105,8 @@ def login(
             "id_empleado": user["id_empleado"],
             "cargo": user["cargo"],
             "id_sede": user["id_sede"],
+            "roles": roles,
+            "permissions": permissions,
         }
     )
     db.commit()

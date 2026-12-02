@@ -34,7 +34,7 @@ from app.services.reportes.main import app
 @pytest.fixture
 def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     monkeypatch.setattr(settings, "jwt_secret_key", "reports-test-signing-key")
-    return create_access_token({"sub": "1"})
+    return create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
 
 def test_reportes_health(assert_health_endpoints) -> None:
@@ -178,6 +178,7 @@ def test_database_health_reports_unavailable_without_connecting(
                 "cantidad_solicitada": 10,
                 "cantidad_recibida": 4,
                 "cantidad_pendiente": 6,
+                "id_sede": 1,
             },
         ),
         (
@@ -196,6 +197,8 @@ def test_database_health_reports_unavailable_without_connecting(
                 "id_producto": 3,
                 "producto": "Producto",
                 "cantidad_enviada": 5,
+                "id_sede_origen": 1,
+                "id_sede_destino": 2,
             },
         ),
         (
@@ -209,6 +212,7 @@ def test_database_health_reports_unavailable_without_connecting(
                 "cantidad_vendida": 100,
                 "cantidad_devuelta": 2,
                 "porcentaje_devolucion": 2,
+                "id_sede": 1,
             },
         ),
         (
@@ -254,6 +258,39 @@ def test_report_view_endpoints_return_mapped_rows(
     assert response.status_code == 200
     assert response.json() == [row]
     out_port.getView.assert_called_once_with(entity_name)
+
+
+def test_global_sales_report_includes_new_site(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    new_site_sales = {
+        "id_sede": 7,
+        "sede": "Sede Oriente",
+        "mes": "2026-11-01",
+        "pedidos": 1,
+        "total_vendido": 30000,
+        "total_mes_anterior": None,
+        "variacion": None,
+        "variacion_pct": None,
+    }
+    out_port = MagicMock()
+    out_port.getView.return_value = [new_site_sales]
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        get_use_case_views,
+        lambda: UseCaseViews(out_port),
+    )
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/vista_ventas_mensuales_por_sede",
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == [new_site_sales]
+    out_port.getView.assert_called_once_with("vista_ventas_mensuales_por_sede")
 
 
 @pytest.mark.parametrize(
@@ -375,11 +412,65 @@ def test_dynamic_report_endpoint_queries_authorized_view_safely(
 
     assert response.status_code == 200
     assert response.json() == [{"total": 123.45}]
-    assert cursor.execute.call_count == 2
-    query = cursor.execute.call_args.args[0]
+    assert cursor.execute.call_count == 3
+    query = cursor.execute.call_args_list[1].args[0]
     assert isinstance(query, Composed)
     assert query._obj[1]._obj == ("reportes",)
     assert query._obj[3]._obj == ("vista_nueva",)
+    assert cursor.execute.call_args_list[2].args[1] == ()
+
+
+def test_dynamic_report_endpoint_filters_site_user_in_sql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "reports-test-signing-key")
+    token = create_access_token(
+        {"sub": "1", "id_sede": 7, "roles": ["administrador_sede"]}
+    )
+    connection, cursor = _report_connection()
+    cursor.fetchone.return_value = {"name": "vista_nueva"}
+    cursor.fetchall.return_value = [{"id_sede": 7, "total": 123.45}]
+    cursor.description = [
+        SimpleNamespace(name="id_sede"),
+        SimpleNamespace(name="total"),
+    ]
+    monkeypatch.setitem(app.dependency_overrides, get_connection, lambda: connection)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/vistas/vista_nueva",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == [{"id_sede": 7, "total": 123.45}]
+    query, parameters = cursor.execute.call_args_list[2].args
+    assert isinstance(query, Composed)
+    assert parameters == (7,)
+
+
+def test_dynamic_report_endpoint_rejects_site_filter_without_site_column(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "reports-test-signing-key")
+    token = create_access_token(
+        {"sub": "1", "id_sede": 7, "roles": ["administrador_sede"]}
+    )
+    connection, cursor = _report_connection()
+    cursor.fetchone.return_value = {"name": "vista_global"}
+    cursor.description = [SimpleNamespace(name="total")]
+    monkeypatch.setitem(app.dependency_overrides, get_connection, lambda: connection)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/vistas/vista_global",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "La vista no permite aplicar un filtro seguro por sede."
+    )
 
 
 @pytest.mark.parametrize(

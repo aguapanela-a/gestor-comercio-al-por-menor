@@ -66,7 +66,7 @@ def test_product_list_filters_and_returns_catalog_fields(
         ]
     )
     monkeypatch.setitem(app.dependency_overrides, get_catalogo_db, lambda: db)
-    token = create_access_token({"sub": "1"})
+    token = create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
     with TestClient(app) as client:
         response = client.get(
@@ -99,7 +99,7 @@ def test_missing_category_returns_404(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(settings, "jwt_secret_key", "catalog-test-signing-key")
     db = FakeDatabaseSession([])
     monkeypatch.setitem(app.dependency_overrides, get_catalogo_db, lambda: db)
-    token = create_access_token({"sub": "1"})
+    token = create_access_token({"sub": "1", "roles": ["administrador_general"]})
 
     with TestClient(app) as client:
         response = client.get(
