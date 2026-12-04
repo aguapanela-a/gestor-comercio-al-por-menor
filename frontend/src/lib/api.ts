@@ -41,7 +41,7 @@ export const USER_KEY = 'retail.user'
 const clients = Object.fromEntries(
   Object.entries(clientUrls).map(([name, baseURL]) => [
     name,
-    axios.create({ baseURL, timeout: 8000 }),
+    axios.create({ baseURL, timeout: 30000 }),
   ]),
 ) as Record<ServiceName, AxiosInstance>
 
