@@ -4,17 +4,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RBAC_PERMISSIONS as P } from '../../auth/permissions'
 import { ResourcePage } from './ResourcePage'
 
-const { mockGet, mockPost, mockPatch, mockHasPermission } = vi.hoisted(() => ({
+const { mockGet, mockPost, mockPatch, mockPut, mockHasPermission } = vi.hoisted(() => ({
   mockGet: vi.fn(),
   mockPost: vi.fn(),
   mockPatch: vi.fn(),
+  mockPut: vi.fn(),
   mockHasPermission: vi.fn(),
 }))
 
 vi.mock('../../lib/api', () => ({
   api: {
     catalogo: { get: mockGet },
-    identidad: { get: mockGet, post: mockPost, patch: mockPatch },
+    identidad: { get: mockGet, post: mockPost, patch: mockPatch, put: mockPut },
     organizacion: { get: mockGet },
   },
   errorMessage: () => 'Error',
@@ -30,6 +31,7 @@ beforeEach(() => {
   mockGet.mockReset()
   mockPost.mockReset()
   mockPatch.mockReset()
+  mockPut.mockReset()
   mockGet.mockResolvedValue({
     data: [{
       id_producto: 10,
@@ -114,6 +116,7 @@ describe('ResourcePage permission actions', () => {
       id_empleado: 4,
       nombre_usuario: 'maria.torres',
       estado: 'activo',
+      roles: ['empleado_consulta'],
     }
     mockGet.mockImplementation((path: string) => {
       if (path === '/users') return Promise.resolve({ data: [user] })
@@ -135,6 +138,7 @@ describe('ResourcePage permission actions', () => {
     )
 
     expect(await screen.findByText('maria.torres')).toBeTruthy()
+    expect(screen.getByText('Empleado Consulta')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Nuevo usuario' }))
     let dialog = screen.getByRole('dialog')
     expect(dialog.querySelector('select[name="estado"]')).toBeNull()
@@ -159,6 +163,67 @@ describe('ResourcePage permission actions', () => {
     await waitFor(() => expect(mockPatch).toHaveBeenCalledWith('/users/9', {
       nombre_usuario: 'maria.torres',
       estado: 'inactivo',
+    }))
+  })
+
+  it('assigns a selected role when creating a user and supports changing it', async () => {
+    const user = {
+      id_usuario: 9,
+      id_empleado: 4,
+      nombre_usuario: 'maria.torres',
+      estado: 'activo',
+      roles: ['empleado_ventas'],
+    }
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/users') return Promise.resolve({ data: [user] })
+      if (path === '/users/roles') {
+        return Promise.resolve({ data: [
+          { role_code: 'empleado_ventas' },
+          { role_code: 'empleado_consulta' },
+        ] })
+      }
+      if (path === '/employees') {
+        return Promise.resolve({ data: [{ id_empleado: 4, nombre_completo: 'María Fernanda Torres' }] })
+      }
+      return Promise.resolve({ data: [] })
+    })
+    mockPost.mockResolvedValue({})
+    mockPut.mockResolvedValue({})
+    mockHasPermission.mockImplementation((permission: string) =>
+      permission === P.usersRead || permission === P.usersManage || permission === P.rolesManage,
+    )
+
+    render(
+      <MemoryRouter>
+        <ResourcePage resourceKey="users" />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('Empleado Ventas')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Nuevo usuario' }))
+    let dialog = screen.getByRole('dialog')
+    await within(dialog).findByRole('option', { name: 'empleado_ventas' })
+    fireEvent.change(dialog.querySelector('select[name="id_empleado"]')!, { target: { value: '4' } })
+    fireEvent.change(dialog.querySelector('input[name="nombre_usuario"]')!, { target: { value: 'nuevo.usuario' } })
+    fireEvent.change(dialog.querySelector('input[name="password"]')!, { target: { value: 'password123' } })
+    fireEvent.change(dialog.querySelector('select[name="role_code"]')!, { target: { value: 'empleado_ventas' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Crear' }))
+
+    await waitFor(() => expect(mockPost).toHaveBeenCalledWith('/users', {
+      id_empleado: 4,
+      nombre_usuario: 'nuevo.usuario',
+      password: 'password123',
+      role_code: 'empleado_ventas',
+    }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cambiar rol de usuario' }))
+    dialog = screen.getByRole('dialog')
+    await within(dialog).findByRole('option', { name: 'empleado_consulta' })
+    fireEvent.change(dialog.querySelector('select[name="role_code"]')!, { target: { value: 'empleado_consulta' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Guardar rol' }))
+
+    await waitFor(() => expect(mockPut).toHaveBeenCalledWith('/users/9/role', {
+      role_code: 'empleado_consulta',
     }))
   })
 })

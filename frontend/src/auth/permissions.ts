@@ -3,6 +3,7 @@ export const RBAC_PERMISSIONS = {
   employeesManage: 'empleados.administrar_sede',
   usersRead: 'usuarios.consultar_sede',
   usersManage: 'usuarios.administrar',
+  rolesManage: 'roles.modificar',
   auditRead: 'auditoria.consultar',
   catalogRead: 'catalogo.consultar',
   catalogManage: 'catalogo.administrar',

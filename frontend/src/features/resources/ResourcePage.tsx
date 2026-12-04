@@ -2,13 +2,14 @@ import { Pencil, Plus, RefreshCw, Search, ShieldCheck, UserRoundX } from 'lucide
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { Navigate } from 'react-router-dom'
 import { api, errorMessage } from '../../lib/api'
-import { displayDate, displayValue, money } from '../../lib/format'
+import { displayDate, displayValue, money, titleCase } from '../../lib/format'
 import { DataTable, type TableColumn } from '../../components/common/DataTable'
 import { FieldInput, type FieldDefinition } from '../../components/common/FieldInput'
 import { Modal } from '../../components/common/Modal'
 import { Notice } from '../../components/common/Notice'
 import { PageHeader } from '../../components/common/PageHeader'
 import { StatusBadge } from '../../components/common/StatusBadge'
+import { RBAC_PERMISSIONS } from '../../auth/permissions'
 import { resourceDefinitions, type ResourceDefinition } from './config'
 import { useAuth } from '../../auth/AuthProvider'
 
@@ -16,6 +17,10 @@ type DataRow = Record<string, unknown>
 
 function formatCell(key: string, value: unknown) {
   if (key === 'estado') return <StatusBadge value={value} />
+  if (key === 'roles') {
+    if (!Array.isArray(value) || value.length === 0) return 'Sin rol'
+    return value.filter((role): role is string => typeof role === 'string').map(titleCase).join(', ') || 'Sin rol'
+  }
   if (key.startsWith('fecha')) return displayDate(value)
   if (key === 'precio_lista' || key === 'costo_referencia') {
     const number = Number(value)
@@ -45,6 +50,7 @@ function ResourceView({
 }) {
   const { hasPermission } = useAuth()
   const canWrite = hasPermission(definition.writePermission)
+  const canManageRoles = hasPermission(RBAC_PERMISSIONS.rolesManage)
   const [rows, setRows] = useState<DataRow[]>([])
   const [loading, setLoading] = useState(false)
   const [offset, setOffset] = useState(0)
@@ -57,6 +63,9 @@ function ResourceView({
   const [showForm, setShowForm] = useState(false)
   const [formValues, setFormValues] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState(false)
+  const [roleEditing, setRoleEditing] = useState<DataRow | null>(null)
+  const [roleValue, setRoleValue] = useState('')
+  const [roleSaving, setRoleSaving] = useState(false)
   const [passwordOpen, setPasswordOpen] = useState(false)
   const limit = definition.limit ?? 20
 
@@ -101,6 +110,11 @@ function ResourceView({
               <UserRoundX size={16} />
             </button>
           )}
+          {resourceKey === 'users' && canManageRoles && (
+            <button type="button" className="icon-button" aria-label="Cambiar rol de usuario" title="Cambiar rol" onClick={() => openRoleEdit(row)}>
+              <ShieldCheck size={16} />
+            </button>
+          )}
         </div>
       ),
     })
@@ -125,6 +139,12 @@ function ResourceView({
     setShowForm(true)
   }
 
+  function openRoleEdit(row: DataRow) {
+    const roles = Array.isArray(row.roles) ? row.roles : []
+    setRoleEditing(row)
+    setRoleValue(roles.length === 1 && typeof roles[0] === 'string' ? roles[0] : '')
+  }
+
   function applySearch(event: FormEvent) {
     event.preventDefault()
     setOffset(0)
@@ -135,13 +155,15 @@ function ResourceView({
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const payload: Record<string, unknown> = {}
-    fieldsForForm(definition.fields, Boolean(editing)).forEach((field) => {
-      const value = formValues[field.name] ?? ''
-      if (value === '') return
-      payload[field.name] = field.type === 'number' || field.name.startsWith('id_')
-        ? Number(value)
-        : value
-    })
+    fieldsForForm(definition.fields, Boolean(editing))
+      .filter((field) => field.name !== 'role_code' || canManageRoles)
+      .forEach((field) => {
+        const value = formValues[field.name] ?? ''
+        if (value === '') return
+        payload[field.name] = field.type === 'number' || field.name.startsWith('id_')
+          ? Number(value)
+          : value
+      })
     setSaving(true)
     try {
       const client = api[definition.service]
@@ -164,6 +186,27 @@ function ResourceView({
       setNotice({ kind: 'error', text: errorMessage(error) })
     } finally {
       setSaving(false)
+    }
+  }
+
+  async function submitRole(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!roleEditing || !roleValue) return
+    const id = roleEditing[definition.idField]
+    if (id === undefined) {
+      setNotice({ kind: 'error', text: 'No se pudo determinar el identificador del usuario.' })
+      return
+    }
+    setRoleSaving(true)
+    try {
+      await api.identidad.put(`/users/${id}/role`, { role_code: roleValue })
+      setRoleEditing(null)
+      setNotice({ kind: 'success', text: 'Rol actualizado correctamente.' })
+      await load()
+    } catch (error) {
+      setNotice({ kind: 'error', text: errorMessage(error) })
+    } finally {
+      setRoleSaving(false)
     }
   }
 
@@ -242,10 +285,19 @@ function ResourceView({
           onClose={() => { if (!saving) setShowForm(false) }}
         >
           <form className="form-grid" onSubmit={submitForm}>
-            {fieldsForForm(definition.fields, Boolean(editing)).map((field) => (
+            {fieldsForForm(definition.fields, Boolean(editing))
+              .filter((field) => field.name !== 'role_code' || canManageRoles)
+              .map((field) => (
               <FieldInput
                 key={field.name}
-                field={{ ...field, required: editing ? false : field.required }}
+                field={{
+                  ...field,
+                  required: field.name === 'role_code' && canManageRoles
+                    ? true
+                    : field.name === 'cargo'
+                      ? true
+                      : editing ? false : field.required,
+                }}
                 value={formValues[field.name] ?? ''}
                 onChange={(value) => setFormValues((current) => ({ ...current, [field.name]: value }))}
               />
@@ -254,6 +306,34 @@ function ResourceView({
               <button type="button" className="button button-outline" disabled={saving} onClick={() => setShowForm(false)}>Cancelar</button>
               <button type="submit" className="button button-primary" disabled={saving}>
                 {saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Crear'}
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+      {roleEditing && resourceKey === 'users' && canWrite && canManageRoles && (
+        <Modal
+          title="Cambiar rol de usuario"
+          description="La selección reemplaza los roles asignados actualmente."
+          onClose={() => { if (!roleSaving) setRoleEditing(null) }}
+        >
+          <form className="form-grid" onSubmit={submitRole}>
+            <FieldInput
+              field={{
+                name: 'role_code',
+                label: 'Rol',
+                type: 'select',
+                required: true,
+                placeholder: 'Seleccione un rol',
+                remote: { service: 'identidad', path: '/users/roles', value: 'role_code', label: 'role_code' },
+              }}
+              value={roleValue}
+              onChange={setRoleValue}
+            />
+            <div className="form-actions">
+              <button type="button" className="button button-outline" disabled={roleSaving} onClick={() => setRoleEditing(null)}>Cancelar</button>
+              <button type="submit" className="button button-primary" disabled={roleSaving}>
+                {roleSaving ? 'Guardando…' : 'Guardar rol'}
               </button>
             </div>
           </form>

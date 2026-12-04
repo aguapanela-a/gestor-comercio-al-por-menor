@@ -120,6 +120,7 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
       { key: 'id_usuario', label: 'ID' },
       { key: 'nombre_usuario', label: 'Usuario' },
       { key: 'id_empleado', label: 'ID empleado' },
+      { key: 'roles', label: 'Roles' },
       { key: 'fecha_creacion', label: 'Creado' },
       { key: 'estado', label: 'Estado' },
     ],
@@ -127,6 +128,7 @@ export const resourceDefinitions: Record<string, ResourceDefinition> = {
       { name: 'id_empleado', label: 'Empleado', type: 'select', required: true, createOnly: true, remote: { service: 'identidad', path: '/employees', value: 'id_empleado', label: 'nombre_completo', params: { estado: 'activo' } } },
       { name: 'nombre_usuario', label: 'Nombre de usuario', required: true, maxLength: 50 },
       { name: 'password', label: 'Contraseña inicial', type: 'password', required: true, createOnly: true, maxLength: 128 },
+      { name: 'role_code', label: 'Rol', type: 'select', createOnly: true, placeholder: 'Seleccione un rol', remote: { service: 'identidad', path: '/users/roles', value: 'role_code', label: 'role_code' } },
       { ...stateField, editOnly: true },
     ],
     filters: [

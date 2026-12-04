@@ -14,7 +14,12 @@ export interface FieldDefinition {
   required?: boolean
   min?: number
   max?: number
+  minLength?: number
   maxLength?: number
+  pattern?: string
+  inputMode?: 'numeric' | 'text' | 'email' | 'tel' | 'url' | 'search'
+  title?: string
+  hint?: string
   placeholder?: string
   createOnly?: boolean
   editOnly?: boolean
@@ -88,12 +93,13 @@ export function FieldInput({
             required={field.required}
             onChange={(event) => onChange(event.target.value)}
           >
-            <option value="">Selecciona una opción</option>
+            <option value="">{field.placeholder ?? 'Selecciona una opción'}</option>
             {options.map((option) => (
               <option key={String(option.value)} value={option.value}>{option.label}</option>
             ))}
           </select>
           {optionError && <small className="field-note">{optionError}</small>}
+          {field.hint && <small className="field-note">{field.hint}</small>}
         </>
       ) : (
         <input
@@ -104,11 +110,16 @@ export function FieldInput({
           required={field.required}
           min={field.min}
           max={field.max}
+          minLength={field.minLength}
           maxLength={field.maxLength}
+          pattern={field.pattern}
+          inputMode={field.inputMode}
+          title={field.title}
           placeholder={field.placeholder}
           onChange={(event) => onChange(event.target.value)}
         />
       )}
+      {field.type !== 'select' && field.hint && <small className="field-note">{field.hint}</small>}
     </label>
   )
 }

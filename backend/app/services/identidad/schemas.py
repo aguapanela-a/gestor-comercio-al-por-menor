@@ -46,20 +46,45 @@ class CurrentUserResponse(BaseModel):
 
 class EmployeeCreate(IdentityInput):
     id_sede: int = Field(gt=0)
-    num_documento: str = Field(min_length=1, max_length=20)
+    num_documento: str = Field(
+        min_length=8,
+        max_length=10,
+        pattern=r"^[0-9]{8,10}$",
+    )
     nombre_completo: str = Field(min_length=1, max_length=120)
     cargo: str = Field(min_length=1, max_length=60)
     correo: str | None = Field(default=None, max_length=100)
     estado: IdentityState = "activo"
 
+    @field_validator("num_documento")
+    @classmethod
+    def validate_document_number(cls, value: str) -> str:
+        if not value.isascii() or not value.isdigit() or not 8 <= len(value) <= 10:
+            raise ValueError("El documento debe contener entre 8 y 10 dígitos.")
+        return value
+
 
 class EmployeeUpdate(IdentityInput):
     id_sede: int | None = Field(default=None, gt=0)
-    num_documento: str | None = Field(default=None, min_length=1, max_length=20)
+    num_documento: str | None = Field(
+        default=None,
+        min_length=8,
+        max_length=10,
+        pattern=r"^[0-9]{8,10}$",
+    )
     nombre_completo: str | None = Field(default=None, min_length=1, max_length=120)
     cargo: str | None = Field(default=None, min_length=1, max_length=60)
     correo: str | None = Field(default=None, max_length=100)
     estado: IdentityState | None = None
+
+    @field_validator("num_documento")
+    @classmethod
+    def validate_document_number(cls, value: str | None) -> str | None:
+        if value is not None and (
+            not value.isascii() or not value.isdigit() or not 8 <= len(value) <= 10
+        ):
+            raise ValueError("El documento debe contener entre 8 y 10 dígitos.")
+        return value
 
 
 class EmployeeResponse(BaseModel):
@@ -72,10 +97,15 @@ class EmployeeResponse(BaseModel):
     estado: IdentityState
 
 
+class JobTitleResponse(BaseModel):
+    cargo: str
+
+
 class UserCreate(IdentityInput):
     id_empleado: int = Field(gt=0)
     nombre_usuario: str = Field(min_length=1, max_length=50)
     password: str = Field(min_length=1, max_length=128)
+    role_code: str | None = Field(default=None, min_length=1, max_length=80)
 
 
 class UserUpdate(IdentityInput):
@@ -93,10 +123,15 @@ class IdentityUserResponse(BaseModel):
     nombre_usuario: str
     estado: IdentityState
     fecha_creacion: datetime
+    roles: list[str] = Field(default_factory=list)
 
 
 class UserRoleResponse(BaseModel):
     id_usuario: int
+    role_code: str
+
+
+class UserRoleOption(BaseModel):
     role_code: str
 
 
@@ -147,11 +182,13 @@ __all__ = [
     "EmployeeUpdate",
     "IdentityState",
     "IdentityUserResponse",
+    "JobTitleResponse",
     "LoginRequest",
     "LoginResponse",
     "PasswordChangeRequest",
     "UserCreate",
     "UserRoleResponse",
+    "UserRoleOption",
     "UserRoleUpdate",
     "UserResponse",
     "UserUpdate",

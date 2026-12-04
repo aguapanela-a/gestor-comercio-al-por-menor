@@ -11,6 +11,7 @@ from app.services.identidad.dependencies import get_identity_db
 from app.services.identidad.repositories import (
     create_employee,
     get_employee,
+    list_job_titles,
     list_employees,
     update_employee,
 )
@@ -19,6 +20,7 @@ from app.services.identidad.schemas import (
     EmployeeResponse,
     EmployeeUpdate,
     IdentityState,
+    JobTitleResponse,
 )
 from app.shared.audit import set_audit_details
 from app.shared.authorization import (
@@ -72,11 +74,32 @@ def _validate_site_reference(request: Request, id_sede: int) -> None:
         )
 
 
+def _validate_job_title(db: Session, cargo: str) -> None:
+    if not any(row["cargo"] == cargo for row in list_job_titles(db)):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Seleccione un cargo laboral válido.",
+        )
+
+
+@router.get("/job-titles", response_model=list[JobTitleResponse])
+def read_job_titles(
+    db: Session = Depends(get_identity_db),
+) -> list[JobTitleResponse]:
+    return [
+        JobTitleResponse.model_validate(row)
+        for row in list_job_titles(db)
+    ]
+
+
 @router.get("", response_model=list[EmployeeResponse])
 def read_employees(
     current_user: dict = Depends(get_current_user),
     id_sede: Annotated[int | None, Query(gt=0)] = None,
-    num_documento: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
+    num_documento: Annotated[
+        str | None,
+        Query(min_length=8, max_length=10, pattern=r"^[0-9]{8,10}$"),
+    ] = None,
     estado: Annotated[IdentityState | None, Query()] = None,
     q: Annotated[str | None, Query(min_length=1, max_length=120)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -124,6 +147,7 @@ def add_employee(
 ) -> EmployeeResponse:
     authorize_site_access(current_user, data.id_sede)
     _validate_site_reference(request, data.id_sede)
+    _validate_job_title(db, data.cargo)
     try:
         row = create_employee(db, data.model_dump())
         _commit_or_conflict(db)
@@ -159,6 +183,8 @@ def edit_employee(
     if "id_sede" in values:
         authorize_site_access(current_user, values["id_sede"])
         _validate_site_reference(request, values["id_sede"])
+    if values.get("cargo") is not None:
+        _validate_job_title(db, values["cargo"])
     try:
         row = update_employee(db, id_empleado, values)
         if row is None:

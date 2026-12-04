@@ -61,7 +61,7 @@ rutas públicas son las de salud y `POST /auth/login`.
 
 | API | Rutas disponibles |
 | --- | --- |
-| Identidad | `POST /auth/login`, `GET /auth/me`, `POST /auth/password`, `GET /auth/audit`; CRUD protegido de `/employees` y `/users` (DELETE inactiva, no elimina físicamente). |
+| Identidad | `POST /auth/login`, `GET /auth/me`, `POST /auth/password`, `GET /auth/audit`; `GET /employees/job-titles` y CRUD protegido de `/employees` y `/users` (DELETE inactiva, no elimina físicamente). |
 | Catálogo | CRUD protegido de `/categories` y `/products` (DELETE inactiva). Los listados aceptan filtros y paginación. |
 | Organización | CRUD protegido de `/sedes` y `/warehouses` (DELETE inactiva). Los listados aceptan filtros y paginación. |
 | Compras | CRUD protegido de `/suppliers`; lectura de `/product-suppliers`, `/purchase-orders` y `/receipts`; `POST /purchase-orders`, recepción acumulada en `POST /receipts/purchase-orders/{id_orden_compra}` y cancelación de órdenes pendientes. |
@@ -113,6 +113,13 @@ usuario. Las URLs se configuran con `IDENTIDAD_SERVICE_URL`,
 `CATALOGO_SERVICE_URL`, `ORGANIZACION_SERVICE_URL`, `COMPRAS_SERVICE_URL`,
 `INVENTARIOS_SERVICE_URL` y `VENTAS_SERVICE_URL`; el timeout se controla con
 `SERVICE_HTTP_TIMEOUT_SECONDS`.
+
+Las migraciones `012_identity_job_titles.sql` y
+`013_employee_numeric_documents.sql` centralizan los cargos laborales sin
+cambiar el campo `empleados.cargo` ni los roles RBAC, y validan que los
+documentos de empleados tengan entre 8 y 10 dígitos. La migración de documentos
+se aplica después de corregir los documentos de demostración que no cumplan el
+formato.
 
 ### Límites de consistencia e idempotencia
 
@@ -174,28 +181,36 @@ pero no se probó una restauración en otro servidor.
 
 ## Inicio de sesión para la demostración
 
-Las contraseñas aleatorias, únicas por cuenta, se guardan en el archivo local
-protegido `demo-credentials.json`, fuera del repositorio. No copiar ese archivo
-ni las contraseñas a Git. El usuario general es `demo.general`. Para las sedes,
-los usuarios siguen `demo.s<ID>.<rol>`:
+Las cuentas de demostración conservan sus identificadores y roles RBAC, pero
+sus nombres de usuario ahora corresponden a nombres ficticios de empleados.
+Consulta los nombres actuales en el directorio de Usuarios; no se debe inferir
+el rol RBAC a partir del cargo laboral ni del nombre de usuario. La contraseña
+compartida de demostración se administra fuera del repositorio y no se debe
+usar en producción.
 
-| Sede | Nombre | Sufijos de usuario |
+La cuenta de administrador general para el acceso inicial al directorio es
+`juan.rodriguez` (Juan Sebastián Rodríguez).
+
+La cuenta general y las cuentas por sede mantienen las asignaciones de rol:
+
+| Sede | Nombre | Cuentas |
 | ---: | --- | --- |
-| 1 | Norte / Bogotá | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 2 | Sur / Cali | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 3 | Centro / Medellín | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 4 | Distribución | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 6 | Catatumbo | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 7 | Occidente / Pereira | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
-| 8 | Oriente / Bucaramanga | `admin`, `warehouse`, `purchasing`, `sales`, `viewer` |
+| 1 | Norte / Bogotá | Administrador, almacén, compras, ventas, consulta |
+| 2 | Sur / Cali | Administrador, almacén, compras, ventas, consulta |
+| 3 | Centro / Medellín | Administrador, almacén, compras, ventas, consulta |
+| 4 | Distribución | Administrador, almacén, compras, ventas, consulta |
+| 6 | Catatumbo | Administrador, almacén, compras, ventas, consulta |
+| 7 | Occidente / Pereira | Administrador, almacén, compras, ventas, consulta |
+| 8 | Oriente / Bucaramanga | Administrador, almacén, compras, ventas, consulta |
 
-Ejemplo para obtener un JWT (reemplace la contraseña por la del archivo local):
+Ejemplo para obtener un JWT usando el nombre de usuario que muestra el
+directorio:
 
 ```http
 POST http://127.0.0.1:8001/auth/login
 Content-Type: application/json
 
-{"nombre_usuario":"demo.s8.sales","password":"<contraseña-local>"}
+{"nombre_usuario":"<nombre.de.usuario>","password":"<contraseña-local>"}
 ```
 
 Envíe el `access_token` devuelto como `Authorization: Bearer <token>` a los

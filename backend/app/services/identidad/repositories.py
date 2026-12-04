@@ -15,6 +15,17 @@ EMPLOYEE_COLUMNS = {
 }
 
 
+def list_job_titles(db: Session) -> list[dict[str, str]]:
+    rows = db.execute(
+        text("""
+            SELECT cargo
+            FROM identidad.cargos
+            ORDER BY cargo
+        """)
+    ).mappings().all()
+    return [dict(row) for row in rows]
+
+
 def _utc_naive(value: datetime | None) -> datetime | None:
     if value is None:
         return None
@@ -137,7 +148,14 @@ def list_users(
     rows = db.execute(
         text(f"""
             SELECT users.id_usuario, users.id_empleado, users.nombre_usuario,
-                   users.estado, users.fecha_creacion
+                   users.estado, users.fecha_creacion,
+                   COALESCE((
+                       SELECT array_agg(role.codigo ORDER BY role.codigo)
+                       FROM identidad.usuarios_roles AS user_role
+                       JOIN identidad.roles_aplicacion AS role
+                         ON role.id_rol = user_role.id_rol
+                       WHERE user_role.id_usuario = users.id_usuario
+                   ), ARRAY[]::VARCHAR[]) AS roles
             FROM identidad.usuarios AS users
             JOIN identidad.empleados AS employee
               ON employee.id_empleado = users.id_empleado
@@ -150,12 +168,31 @@ def list_users(
     return [dict(row) for row in rows]
 
 
+def list_application_roles(db: Session) -> list[dict[str, str]]:
+    rows = db.execute(
+        text("""
+            SELECT codigo AS role_code
+            FROM identidad.roles_aplicacion
+            ORDER BY codigo
+        """)
+    ).mappings().all()
+    return [dict(row) for row in rows]
+
+
 def get_user(db: Session, id_usuario: int) -> dict[str, Any] | None:
     row = db.execute(
         text("""
-            SELECT id_usuario, id_empleado, nombre_usuario, estado, fecha_creacion
-            FROM identidad.usuarios
-            WHERE id_usuario = :id_usuario
+            SELECT users.id_usuario, users.id_empleado, users.nombre_usuario,
+                   users.estado, users.fecha_creacion,
+                   COALESCE((
+                       SELECT array_agg(role.codigo ORDER BY role.codigo)
+                       FROM identidad.usuarios_roles AS user_role
+                       JOIN identidad.roles_aplicacion AS role
+                         ON role.id_rol = user_role.id_rol
+                       WHERE user_role.id_usuario = users.id_usuario
+                   ), ARRAY[]::VARCHAR[]) AS roles
+            FROM identidad.usuarios AS users
+            WHERE users.id_usuario = :id_usuario
         """),
         {"id_usuario": id_usuario},
     ).mappings().first()
@@ -218,7 +255,7 @@ def update_user(
         """),
         {**values, "id_usuario": id_usuario},
     ).mappings().first()
-    return dict(row) if row is not None else None
+    return get_user(db, id_usuario) if row is not None else None
 
 def change_user_password(
     db: Session,

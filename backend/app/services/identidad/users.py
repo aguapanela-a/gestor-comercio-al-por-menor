@@ -17,6 +17,7 @@ from app.services.identidad.repositories import (
     get_user,
     get_user_profile,
     get_user_with_hash,
+    list_application_roles,
     list_access_audit,
     list_users,
     update_user,
@@ -29,6 +30,7 @@ from app.services.identidad.schemas import (
     PasswordChangeRequest,
     UserCreate,
     UserRoleResponse,
+    UserRoleOption,
     UserRoleUpdate,
     UserUpdate,
 )
@@ -37,6 +39,7 @@ from app.shared.authorization import (
     authorize_site_access,
     claimed_site_id,
     is_general_admin,
+    has_permission,
     require_identity_resource_access,
     require_permission,
 )
@@ -214,6 +217,20 @@ def read_users(
     return [IdentityUserResponse.model_validate(row) for row in rows]
 
 
+@accounts_router.get(
+    "/roles",
+    response_model=list[UserRoleOption],
+    dependencies=[Depends(require_permission("roles.modificar"))],
+)
+def read_application_roles(
+    db: Session = Depends(get_identity_db),
+) -> list[UserRoleOption]:
+    return [
+        UserRoleOption.model_validate(row)
+        for row in list_application_roles(db)
+    ]
+
+
 @accounts_router.get("/{id_usuario}", response_model=IdentityUserResponse)
 def read_user(
     id_usuario: Annotated[int, Path(gt=0)],
@@ -240,12 +257,20 @@ def add_user(
     current_user: dict[str, Any] = Depends(get_current_user),
     db: Session = Depends(get_identity_db),
 ) -> IdentityUserResponse:
+    if data.role_code is not None:
+        if not has_permission(current_user, "roles.modificar"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="No tiene permisos para realizar esta operación",
+            )
+
     employee = get_employee(db, data.id_empleado)
     if employee is None:
         raise HTTPException(status_code=404, detail="Empleado no encontrado")
     authorize_site_access(current_user, employee["id_sede"])
     if employee["estado"] != "activo":
         raise HTTPException(status_code=409, detail="El empleado está inactivo")
+    role = _get_application_role(db, data.role_code) if data.role_code is not None else None
     try:
         row = create_user(
             db,
@@ -253,6 +278,14 @@ def add_user(
             nombre_usuario=data.nombre_usuario,
             password_hash=hash_password(data.password),
         )
+        roles: list[str] = []
+        if role is not None:
+            _, roles = _replace_user_role(
+                db,
+                row["id_usuario"],
+                role,
+                before_roles=[],
+            )
         _commit_or_conflict(db)
     except IntegrityError:
         db.rollback()
@@ -260,6 +293,7 @@ def add_user(
             status_code=409,
             detail="El empleado ya tiene un usuario o el nombre de usuario existe",
         ) from None
+    row["roles"] = roles
     set_audit_details(
         request,
         object_type="identidad.usuarios",
@@ -360,43 +394,13 @@ def set_user_role(
     if user is None:
         raise HTTPException(status_code=404, detail="Usuario no encontrado")
 
-    role = db.execute(
-        text("""
-            SELECT id_rol, codigo
-            FROM identidad.roles_aplicacion
-            WHERE codigo = :role_code
-        """),
-        {"role_code": data.role_code},
-    ).mappings().first()
-    if role is None:
-        raise HTTPException(status_code=404, detail="Rol no encontrado")
-
-    before_roles = list(
-        db.execute(
-            text("""
-                SELECT role.codigo
-                FROM identidad.usuarios_roles AS user_role
-                JOIN identidad.roles_aplicacion AS role
-                  ON role.id_rol = user_role.id_rol
-                WHERE user_role.id_usuario = :id_usuario
-                ORDER BY role.codigo
-            """),
-            {"id_usuario": id_usuario},
-        ).scalars()
+    role = _get_application_role(db, data.role_code)
+    before_roles, after_roles = _replace_user_role(
+        db,
+        id_usuario,
+        role,
     )
-    after_roles = [role["codigo"]]
     if before_roles != after_roles:
-        db.execute(
-            text("DELETE FROM identidad.usuarios_roles WHERE id_usuario = :id_usuario"),
-            {"id_usuario": id_usuario},
-        )
-        db.execute(
-            text("""
-                INSERT INTO identidad.usuarios_roles (id_usuario, id_rol)
-                VALUES (:id_usuario, :id_rol)
-            """),
-            {"id_usuario": id_usuario, "id_rol": role["id_rol"]},
-        )
         _commit_or_conflict(db)
         set_audit_details(
             request,
@@ -409,6 +413,58 @@ def set_user_role(
         db.rollback()
 
     return UserRoleResponse(id_usuario=id_usuario, role_code=role["codigo"])
+
+
+def _get_application_role(db: Session, role_code: str) -> Any:
+    role = db.execute(
+        text("""
+            SELECT id_rol, codigo
+            FROM identidad.roles_aplicacion
+            WHERE codigo = :role_code
+        """),
+        {"role_code": role_code},
+    ).mappings().first()
+    if role is None:
+        raise HTTPException(status_code=404, detail="Rol no encontrado")
+    return role
+
+
+def _replace_user_role(
+    db: Session,
+    id_usuario: int,
+    role: Any,
+    *,
+    before_roles: list[str] | None = None,
+) -> tuple[list[str], list[str]]:
+    if before_roles is None:
+        before_roles = list(
+            db.execute(
+                text("""
+                    SELECT role.codigo
+                    FROM identidad.usuarios_roles AS user_role
+                    JOIN identidad.roles_aplicacion AS role
+                      ON role.id_rol = user_role.id_rol
+                    WHERE user_role.id_usuario = :id_usuario
+                    ORDER BY role.codigo
+                """),
+                {"id_usuario": id_usuario},
+            ).scalars()
+        )
+    after_roles = [role["codigo"]]
+    if before_roles != after_roles:
+        if before_roles:
+            db.execute(
+                text("DELETE FROM identidad.usuarios_roles WHERE id_usuario = :id_usuario"),
+                {"id_usuario": id_usuario},
+            )
+        db.execute(
+            text("""
+                INSERT INTO identidad.usuarios_roles (id_usuario, id_rol)
+                VALUES (:id_usuario, :id_rol)
+            """),
+            {"id_usuario": id_usuario, "id_rol": role["id_rol"]},
+        )
+    return before_roles, after_roles
 
 
 __all__ = ["accounts_router", "router"]
