@@ -61,6 +61,73 @@ def test_inventory_router_registers_all_subrouters_and_requires_auth(
     assert response.status_code == 401
 
 
+def test_purchase_receipt_accepts_purchases_permission_and_rejects_missing_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "inventory-test-signing-key")
+    monkeypatch.setattr(settings, "audit_capture_enabled", False)
+    token = create_access_token(
+        {
+            "sub": "1",
+            "id_sede": 1,
+            "roles": ["empleado_compras"],
+            "permissions": [
+                "compras.consultar_sede",
+                "compras.gestionar_sede",
+            ],
+        }
+    )
+    db = FakeDatabaseSession()
+    monkeypatch.setitem(app.dependency_overrides, get_inventarios_db, lambda: db)
+    monkeypatch.setattr(
+        "app.services.inventarios.stock._validate_remote_resource",
+        lambda *_args, **_kwargs: {
+            "id_almacen": 7,
+            "id_sede": 1,
+            "estado": "activo",
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.inventarios.stock.register_purchase_receipt_stock",
+        lambda *_args, **_kwargs: {
+            "id_recepcion": 44,
+            "id_orden_compra": 11,
+            "id_sede": 1,
+            "id_almacen": 7,
+            "productos_aplicados": [],
+            "productos_ya_aplicados": [],
+        },
+    )
+    payload = {
+        "id_recepcion": 44,
+        "id_orden_compra": 11,
+        "id_sede": 1,
+        "id_almacen": 7,
+        "productos": [
+            {
+                "id_producto": 101,
+                "cantidad_delta": 2,
+                "cantidad_acumulada": 2,
+            }
+        ],
+    }
+
+    with TestClient(app) as client:
+        authenticated = client.post(
+            "/stock/purchase-receipts",
+            json=payload,
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        unauthenticated = client.post(
+            "/stock/purchase-receipts",
+            json=payload,
+        )
+
+    assert authenticated.status_code == 200
+    assert authenticated.json()["id_orden_compra"] == 11
+    assert unauthenticated.status_code == 401
+
+
 def test_stock_list_uses_filters_and_limits(
     monkeypatch: pytest.MonkeyPatch,
     auth_token: str,

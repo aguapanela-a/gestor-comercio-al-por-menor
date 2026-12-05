@@ -284,6 +284,59 @@ def test_middleware_audits_unhandled_exceptions(
     assert persisted[0]["ruta"] == "/stock/failure"
 
 
+def test_function_scoped_database_session_closes_before_audit_on_success_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "audit_capture_enabled", True)
+    sessions = []
+    persisted: list[dict] = []
+
+    class TrackingSession:
+        closed = False
+
+        def close(self) -> None:
+            self.closed = True
+
+    def tracking_get_db(service):
+        assert service == "identidad"
+        db = TrackingSession()
+        sessions.append(db)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def record_event(event):
+        assert sessions[-1].closed
+        persisted.append(event)
+
+    monkeypatch.setattr("app.shared.audit.registrar_evento", record_event)
+    monkeypatch.setattr("app.shared.dependencies.get_db", tracking_get_db)
+
+    test_app = create_service_app("identidad", "Auditoría de prueba")
+    success_path = "/test/audit-session"
+    error_path = "/test/audit-session-error"
+
+    def succeed(db=Depends(get_identity_db, scope="function")):
+        return {"ok": True}
+
+    def fail(db=Depends(get_identity_db, scope="function")):
+        raise RuntimeError("expected test exception")
+
+    test_app.add_api_route(success_path, succeed, methods=["GET"])
+    test_app.add_api_route(error_path, fail, methods=["GET"])
+
+    with TestClient(test_app, raise_server_exceptions=False) as client:
+        success_response = client.get(success_path)
+        error_response = client.get(error_path)
+
+    assert success_response.status_code == 200
+    assert error_response.status_code == 500
+    assert len(sessions) == 2
+    assert all(session.closed for session in sessions)
+    assert len(persisted) == 2
+
+
 def test_committed_mutation_reports_audit_delivery_failure_without_retrying_operation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

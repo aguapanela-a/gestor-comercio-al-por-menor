@@ -75,21 +75,6 @@ JOIN identidad.permisos_aplicacion AS permission
           'ventas.consultar_sede',
           'reportes.sede'
       ))
-      OR (role.codigo = 'administrador' AND permission.codigo IN (
-          'catalogo.consultar',
-          'organizacion.consultar',
-          'usuarios.consultar_sede',
-          'usuarios.administrar',
-          'empleados.consultar_sede',
-          'empleados.administrar_sede',
-          'almacenes.administrar_sede',
-          'inventarios.consultar_sede',
-          'compras.gestionar_sede',
-          'compras.consultar_sede',
-          'ventas.gestionar_sede',
-          'ventas.consultar_sede',
-          'reportes.sede'
-      ))
       OR (role.codigo = 'encargado_almacen' AND permission.codigo IN (
           'catalogo.consultar',
           'organizacion.consultar',

@@ -14,7 +14,7 @@ router = APIRouter(prefix="/auth", tags=["Autenticación"])
 def login(
     data: LoginRequest,
     request: Request,
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> LoginResponse:
     query = text("""
         SELECT u.id_usuario, u.id_empleado, u.nombre_usuario, u.password_hash,
@@ -28,6 +28,7 @@ def login(
         query,
         {"nombre_usuario": data.nombre_usuario},
     ).mappings().first()
+    db.rollback()
     audit_context = getattr(request.state, "audit_context", None)
     if user is not None and audit_context is not None:
         set_audit_details(
@@ -61,17 +62,23 @@ def login(
         raise credentials_error
 
     if needs_upgrade:
-        db.execute(
+        result = db.execute(
             text("""
                 UPDATE identidad.usuarios
                 SET password_hash = :password_hash
                 WHERE id_usuario = :id_usuario
+                  AND estado = 'activo'
+                  AND password_hash = :current_password_hash
             """),
             {
                 "password_hash": hash_password(data.password),
                 "id_usuario": user["id_usuario"],
+                "current_password_hash": user["password_hash"],
             },
         )
+        if result.rowcount != 1:
+            db.rollback()
+            raise credentials_error
 
     role_permissions = list(
         db.execute(

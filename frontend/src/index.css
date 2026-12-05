@@ -179,6 +179,9 @@ tbody tr:hover { background: #fbfcfc; }
 .receive-list { display: flex; flex-direction: column; gap: 10px; }
 .receive-line { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 10px 0; border-bottom: 1px solid #edf1ef; color: #394b45; font-size: 12px; }
 .receive-line small { display: block; margin-top: 4px; color: var(--muted); font-size: 10px; }
+.inventory-product { display: flex; flex-direction: column; gap: 3px; }
+.inventory-product strong { color: #394b45; font-size: 12px; font-weight: 600; }
+.inventory-product small { color: var(--muted); font-size: 10px; }
 .receive-line input { width: 100px; min-height: 35px; padding: 6px 8px; border: 1px solid #dce4e1; border-radius: 4px; }
 .loading-inline { padding: 30px 0; color: var(--muted); font-size: 12px; text-align: center; }
 .balance-panel { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 0 0 14px; padding: 13px; border: 1px solid #e6ece9; border-radius: 5px; background: #f9fbfa; }

@@ -42,6 +42,8 @@ class CurrentUserResponse(BaseModel):
     cargo: str
     id_sede: int
     correo: str | None
+    roles: list[str] = Field(default_factory=list)
+    permissions: list[str] = Field(default_factory=list)
 
 
 class EmployeeCreate(IdentityInput):

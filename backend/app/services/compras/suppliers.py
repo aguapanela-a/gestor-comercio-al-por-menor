@@ -227,7 +227,9 @@ def save_product_supplier(
             db,
             id_producto=id_producto,
             id_proveedor=id_proveedor,
-            values=data.model_dump(),
+            values=data.model_dump(
+                exclude={"id_producto", "id_proveedor"},
+            ),
         )
         _commit_or_conflict(db)
     except IntegrityError:

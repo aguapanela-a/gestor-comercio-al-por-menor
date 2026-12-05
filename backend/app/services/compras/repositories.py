@@ -167,6 +167,7 @@ def register_purchase_receipt(
             "fecha_recepcion": None,
             "estado": "procesada",
             "cantidades_actualizadas": False,
+            "productos_actualizados": [],
         }
 
     receipt = db.execute(
@@ -207,7 +208,18 @@ def register_purchase_receipt(
             "estado": "completada" if completed else "recibida_parcial",
         },
     )
-    return {**dict(receipt), "cantidades_actualizadas": True}
+    return {
+        **dict(receipt),
+        "cantidades_actualizadas": True,
+        "productos_actualizados": [
+            {
+                "id_producto": id_producto,
+                "cantidad_delta": quantity,
+                "cantidad_acumulada": totals[id_producto],
+            }
+            for id_producto, quantity in sorted(deltas.items())
+        ],
+    }
 
 
 def create_supplier(db: Session, values: dict[str, Any]) -> dict[str, Any]:

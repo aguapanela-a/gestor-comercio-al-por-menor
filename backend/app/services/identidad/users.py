@@ -38,6 +38,8 @@ from app.shared.audit import set_audit_details
 from app.shared.authorization import (
     authorize_site_access,
     claimed_site_id,
+    effective_permissions,
+    get_roles,
     is_general_admin,
     has_permission,
     require_identity_resource_access,
@@ -87,7 +89,7 @@ def _commit_or_conflict(db: Session) -> None:
 @router.get("/me", response_model=CurrentUserResponse)
 def read_current_user(
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> CurrentUserResponse:
     subject = current_user["sub"]
     if not subject.isdecimal() or int(subject) < 1:
@@ -111,7 +113,11 @@ def read_current_user(
             detail="La cuenta se encuentra inactiva",
         )
 
-    return CurrentUserResponse.model_validate(profile)
+    return CurrentUserResponse.model_validate({
+        **profile,
+        "roles": sorted(get_roles(current_user)),
+        "permissions": sorted(effective_permissions(current_user)),
+    })
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
@@ -119,12 +125,13 @@ def change_password(
     data: PasswordChangeRequest,
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> None:
     id_usuario = _current_user_id(current_user)
     user = get_user_with_hash(db, id_usuario)
     if user is None or user["estado"] != "activo":
         raise HTTPException(status_code=401, detail="Credenciales no válidas")
+    db.rollback()
     valid, _ = verify_password(
         data.current_password,
         user["password_hash"],
@@ -132,7 +139,12 @@ def change_password(
     )
     if not valid:
         raise HTTPException(status_code=400, detail="La contraseña actual no es válida")
-    if not change_user_password(db, id_usuario, hash_password(data.new_password)):
+    if not change_user_password(
+        db,
+        id_usuario,
+        hash_password(data.new_password),
+        expected_password_hash=user["password_hash"],
+    ):
         db.rollback()
         raise HTTPException(status_code=409, detail="No fue posible cambiar la contraseña")
     _commit_or_conflict(db)
@@ -158,7 +170,7 @@ def read_access_audit(
     fecha_desde: datetime | None = None,
     fecha_hasta: datetime | None = None,
     texto: Annotated[str | None, Query(max_length=120)] = None,
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> list[AccessAuditResponse]:
     if (
         fecha_desde is not None
@@ -193,7 +205,7 @@ def read_users(
     estado: Annotated[IdentityState | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> list[IdentityUserResponse]:
     authorized_site = None
     if not is_general_admin(current_user):
@@ -223,7 +235,7 @@ def read_users(
     dependencies=[Depends(require_permission("roles.modificar"))],
 )
 def read_application_roles(
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> list[UserRoleOption]:
     return [
         UserRoleOption.model_validate(row)
@@ -235,7 +247,7 @@ def read_application_roles(
 def read_user(
     id_usuario: Annotated[int, Path(gt=0)],
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> IdentityUserResponse:
     row = get_user(db, id_usuario)
     if row is None:
@@ -255,7 +267,7 @@ def add_user(
     data: UserCreate,
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> IdentityUserResponse:
     if data.role_code is not None:
         if not has_permission(current_user, "roles.modificar"):
@@ -271,12 +283,21 @@ def add_user(
     if employee["estado"] != "activo":
         raise HTTPException(status_code=409, detail="El empleado está inactivo")
     role = _get_application_role(db, data.role_code) if data.role_code is not None else None
+    db.rollback()
+    password_hash = hash_password(data.password)
+    employee = get_employee(db, data.id_empleado)
+    if employee is None:
+        raise HTTPException(status_code=404, detail="Empleado no encontrado")
+    authorize_site_access(current_user, employee["id_sede"])
+    if employee["estado"] != "activo":
+        raise HTTPException(status_code=409, detail="El empleado está inactivo")
+    role = _get_application_role(db, data.role_code) if data.role_code is not None else None
     try:
         row = create_user(
             db,
             id_empleado=data.id_empleado,
             nombre_usuario=data.nombre_usuario,
-            password_hash=hash_password(data.password),
+            password_hash=password_hash,
         )
         roles: list[str] = []
         if role is not None:
@@ -309,7 +330,7 @@ def edit_user(
     data: UserUpdate,
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> IdentityUserResponse:
     if _current_user_id(current_user) == id_usuario:
         raise HTTPException(
@@ -347,7 +368,7 @@ def deactivate_user(
     id_usuario: Annotated[int, Path(gt=0)],
     request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> None:
     if _current_user_id(current_user) == id_usuario:
         raise HTTPException(
@@ -381,7 +402,7 @@ def set_user_role(
     id_usuario: Annotated[int, Path(gt=0)],
     data: UserRoleUpdate,
     request: Request,
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> UserRoleResponse:
     lock_clause = " FOR UPDATE" if db.get_bind().dialect.name == "postgresql" else ""
     user = db.execute(

@@ -173,6 +173,7 @@ def list_application_roles(db: Session) -> list[dict[str, str]]:
         text("""
             SELECT codigo AS role_code
             FROM identidad.roles_aplicacion
+            WHERE codigo != 'administrador'
             ORDER BY codigo
         """)
     ).mappings().all()
@@ -261,14 +262,22 @@ def change_user_password(
     db: Session,
     id_usuario: int,
     password_hash: str,
+    *,
+    expected_password_hash: str,
 ) -> bool:
     result = db.execute(
         text("""
             UPDATE identidad.usuarios
             SET password_hash = :password_hash
-            WHERE id_usuario = :id_usuario AND estado = 'activo'
+            WHERE id_usuario = :id_usuario
+              AND estado = 'activo'
+              AND password_hash = :expected_password_hash
         """),
-        {"password_hash": password_hash, "id_usuario": id_usuario},
+        {
+            "password_hash": password_hash,
+            "id_usuario": id_usuario,
+            "expected_password_hash": expected_password_hash,
+        },
     )
     return result.rowcount == 1
 
@@ -307,7 +316,6 @@ def list_access_audit(
                         WHERE user_role.id_usuario = :id_usuario
                           AND app_role.codigo IN (
                               :auditor_role,
-                              :administrator_role,
                               :site_administrator_role,
                               :general_administrator_role
                           )
@@ -378,7 +386,6 @@ def list_access_audit(
         {
             "id_usuario": id_usuario,
             "auditor_role": "auditor",
-            "administrator_role": "administrador",
             "site_administrator_role": "administrador_sede",
             "general_administrator_role": "administrador_general",
             "id_usuario_filtro": id_usuario_filtro,

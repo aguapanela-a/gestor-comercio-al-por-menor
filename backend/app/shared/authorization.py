@@ -24,7 +24,6 @@ SITE_ADMIN_PERMISSIONS = frozenset({
 
 ROLE_PERMISSIONS = {
     "administrador_general": frozenset({"*"}),
-    "administrador": SITE_ADMIN_PERMISSIONS,
     "administrador_sede": SITE_ADMIN_PERMISSIONS,
     "encargado_almacen": frozenset({
         "catalogo.consultar",
@@ -94,27 +93,45 @@ def is_general_admin(claims: dict[str, Any]) -> bool:
     return "administrador_general" in get_roles(claims)
 
 
-def has_permission(claims: dict[str, Any], permission: str) -> bool:
+def effective_permissions(claims: dict[str, Any]) -> set[str]:
     if is_general_admin(claims):
-        return True
+        return {"*"}
+
     token_permissions = claims.get("permissions")
     if isinstance(token_permissions, list):
-        return permission in token_permissions
+        return {
+            permission
+            for permission in token_permissions
+            if isinstance(permission, str)
+        }
+
     roles = get_roles(claims)
-    if any(permission in ROLE_PERMISSIONS.get(role, ()) for role in roles):
-        return True
+    if roles:
+        return set().union(*(ROLE_PERMISSIONS.get(role, frozenset()) for role in roles))
 
     # Legacy JWTs contain a signed site claim but no role list. Keep them
     # limited to site-scoped reads while they expire; never infer privilege
     # from the free-form job-title claim.
-    return (
-        not roles
-        and claimed_site_id(claims) is not None
-        and (
-            permission.endswith((".consultar_sede", ".consultar"))
-            or permission == "reportes.sede"
-        )
+    if claimed_site_id(claims) is None:
+        return set()
+
+    known_permissions = set().union(*ROLE_PERMISSIONS.values())
+    known_permissions.update(
+        permission
+        for service_permissions in SERVICE_PERMISSIONS.values()
+        for permission in service_permissions
     )
+    return {
+        permission
+        for permission in known_permissions
+        if permission.endswith((".consultar_sede", ".consultar"))
+        or permission == "reportes.sede"
+    }
+
+
+def has_permission(claims: dict[str, Any], permission: str) -> bool:
+    permissions = effective_permissions(claims)
+    return "*" in permissions or permission in permissions
 
 
 def claimed_site_id(claims: dict[str, Any]) -> int | None:
@@ -173,6 +190,12 @@ def require_service_access(service: str) -> Callable[..., dict[str, Any]]:
         ):
             read_permission = "ventas.consultar_sede"
             write_permission = "ventas.gestionar_sede"
+        if (
+            service == "inventarios"
+            and request.url.path == "/stock/purchase-receipts"
+        ):
+            read_permission = "compras.consultar_sede"
+            write_permission = "compras.gestionar_sede"
         permission = (
             read_permission
             if request.method.upper() in {"GET", "HEAD", "OPTIONS"}

@@ -8,7 +8,7 @@ from sqlalchemy.pool import StaticPool
 from fastapi.testclient import TestClient
 
 from app.core.config import settings
-from app.core.security import create_access_token, hash_password
+from app.core.security import create_access_token, hash_password, verify_password
 from app.services.identidad.dependencies import get_identity_db
 from app.services.identidad.main import app
 from app.services.identidad.schemas import EmployeeCreate, EmployeeUpdate
@@ -118,7 +118,6 @@ def audit_database(
         text("INSERT INTO identidad.roles_aplicacion (id_rol, codigo) VALUES (:id, :code)"),
         [
             {"id": 1, "code": "auditor"},
-            {"id": 2, "code": "administrador"},
             {"id": 3, "code": "administrador_general"},
             {"id": 4, "code": "administrador_sede"},
             {"id": 5, "code": "empleado_ventas"},
@@ -194,6 +193,65 @@ def auth_token(monkeypatch: pytest.MonkeyPatch) -> str:
     return create_access_token(
         {"sub": "5", "roles": ["administrador_general"]}
     )
+
+
+def test_auth_me_returns_roles_and_effective_permissions_for_user_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "identity-management-test-key")
+    token = create_access_token({
+        "sub": "2",
+        "roles": ["empleado_ventas"],
+        "permissions": ["ventas.consultar_sede"],
+        "id_sede": 3,
+    })
+    db = FakeDatabaseSession(FakeResult({
+        "id_usuario": 2,
+        "id_empleado": 2,
+        "nombre_usuario": "maria.cardenas",
+        "nombre_completo": "María Fernanda Cárdenas Ruiz",
+        "cargo": "Gerente General",
+        "id_sede": 3,
+        "correo": "maria.cardenas@example.test",
+        "estado_usuario": "activo",
+        "estado_empleado": "activo",
+    }))
+    monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/auth/me",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["roles"] == ["empleado_ventas"]
+    assert response.json()["permissions"] == ["ventas.consultar_sede"]
+    assert response.json()["cargo"] == "Gerente General"
+    assert db.statements[0][1] == {"id_usuario": 2}
+
+
+def test_users_endpoint_rejects_a_user_without_permissions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "jwt_secret_key", "identity-management-test-key")
+    token = create_access_token({
+        "sub": "2",
+        "roles": [],
+        "permissions": [],
+        "id_sede": 3,
+    })
+    db = FakeDatabaseSession()
+    monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/users",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 403
+    assert db.statements == []
 
 
 def test_employee_create_is_parameterized_and_commits_for_database_audit(
@@ -312,6 +370,49 @@ def test_employee_create_rejects_job_title_outside_catalog(
     assert "INSERT INTO identidad.empleados" not in db.statements[0][0]
 
 
+def test_employee_update_releases_database_before_organization_request(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    before = {
+        "id_empleado": 22,
+        "id_sede": 1,
+        "num_documento": "10293847",
+        "nombre_completo": "Empleado de prueba",
+        "cargo": "Operador",
+        "correo": None,
+        "estado": "activo",
+    }
+    after = {**before, "id_sede": 2}
+    db = FakeDatabaseSession(
+        FakeResult(before),
+        FakeResult(before),
+        FakeResult(after),
+    )
+
+    def organization_request(service, method, path, **kwargs):
+        assert db.rollbacks == 1
+        return {"id_sede": 2}
+
+    monkeypatch.setattr(
+        "app.services.identidad.employees.request_service",
+        organization_request,
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            "/employees/22",
+            json={"id_sede": 2},
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["id_sede"] == 2
+    assert db.commits == 1
+    assert db.rollbacks == 1
+
+
 def test_user_creation_hashes_password_and_never_returns_hash(
     monkeypatch: pytest.MonkeyPatch,
     auth_token: str,
@@ -332,8 +433,21 @@ def test_user_creation_hashes_password_and_never_returns_hash(
         "estado": "activo",
         "fecha_creacion": "2026-01-01T10:00:00",
     }
-    db = FakeDatabaseSession(FakeResult(employee), FakeResult(user), FakeResult())
+    db = FakeDatabaseSession(
+        FakeResult(employee),
+        FakeResult(employee),
+        FakeResult(user),
+    )
     monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+
+    def hash_after_release(password):
+        assert db.rollbacks == 1
+        return hash_password(password)
+
+    monkeypatch.setattr(
+        "app.services.identidad.users.hash_password",
+        hash_after_release,
+    )
 
     with TestClient(app) as client:
         response = client.post(
@@ -350,9 +464,10 @@ def test_user_creation_hashes_password_and_never_returns_hash(
     assert response.json()["roles"] == []
     assert "password_hash" not in response.json()
     assert "password" not in response.json()
-    password_hash = db.statements[1][1]["password_hash"]
+    password_hash = db.statements[2][1]["password_hash"]
     assert password_hash.startswith("$argon2")
-    assert db.statements[1][1]["password_hash"] != "no-debe-regresarse"
+    assert db.statements[2][1]["password_hash"] != "no-debe-regresarse"
+    assert db.rollbacks == 1
     assert not any("usuarios_roles" in statement for statement, _ in db.statements)
     assert not has_permission(
         {"roles": response.json()["roles"], "permissions": [], "id_sede": 1},
@@ -379,6 +494,8 @@ def test_user_creation_assigns_the_selected_role(
         "fecha_creacion": "2026-01-01T10:00:00",
     }
     db = FakeDatabaseSession(
+        FakeResult(employee),
+        FakeResult({"id_rol": 5, "codigo": "empleado_ventas"}),
         FakeResult(employee),
         FakeResult({"id_rol": 5, "codigo": "empleado_ventas"}),
         FakeResult(user),
@@ -506,9 +623,26 @@ def test_password_change_requires_and_replaces_current_hash(
             }
         ),
         FakeResult(rowcount=1),
-        FakeResult(),
+        FakeResult(rowcount=1),
     )
     monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+
+    def verify_after_release(password, stored_hash, username):
+        assert db.rollbacks == 1
+        return verify_password(password, stored_hash, username)
+
+    def hash_after_release(password):
+        assert db.rollbacks == 1
+        return hash_password(password)
+
+    monkeypatch.setattr(
+        "app.services.identidad.users.verify_password",
+        verify_after_release,
+    )
+    monkeypatch.setattr(
+        "app.services.identidad.users.hash_password",
+        hash_after_release,
+    )
 
     with TestClient(app) as client:
         response = client.post(
@@ -523,7 +657,7 @@ def test_password_change_requires_and_replaces_current_hash(
     assert db.commits == 1
 
 
-@pytest.mark.parametrize("role_id", [1, 2, 4], ids=["auditor", "administrador", "administrador_sede"])
+@pytest.mark.parametrize("role_id", [1, 4], ids=["auditor", "administrador_sede"])
 def test_site_audit_roles_read_only_site_records_in_stable_pages(
     monkeypatch: pytest.MonkeyPatch,
     auth_token: str,
@@ -642,6 +776,22 @@ def test_general_administrator_can_assign_user_role(
     assert response.status_code == 200
     assert response.json() == {"id_usuario": 6, "role_code": "empleado_ventas"}
     assert assigned_role == "empleado_ventas"
+
+
+def test_removed_generic_administrator_cannot_be_assigned(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    with audit_database([], []) as db:
+        monkeypatch.setitem(app.dependency_overrides, get_identity_db, lambda: db)
+        with TestClient(app) as client:
+            response = client.put(
+                "/users/6/role",
+                json={"role_code": "administrador"},
+                headers={"Authorization": f"Bearer {auth_token}"},
+            )
+
+    assert response.status_code == 404
 
 
 def test_role_options_endpoint_returns_assignable_roles(

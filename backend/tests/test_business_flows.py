@@ -10,6 +10,7 @@ from app.services.inventarios.repositories import (
     adjust_inventory,
     dispatch_transfer,
     receive_transfer,
+    register_purchase_receipt_stock,
 )
 from app.services.ventas.dependencies import get_ventas_db
 from app.services.ventas.main import app as ventas_app
@@ -30,7 +31,19 @@ class FakeResult:
         return self.rows[0] if self.rows else None
 
     def one(self):
+        if isinstance(self.rows, dict):
+            return self.rows
         return self.rows[0]
+
+    def scalar_one_or_none(self):
+        if isinstance(self.rows, dict):
+            return self.rows.get("id_producto")
+        if not self.rows:
+            return None
+        row = self.rows[0]
+        if isinstance(row, dict):
+            return row.get("id_producto")
+        return row
 
 
 class FakeDatabaseSession:
@@ -74,6 +87,88 @@ def test_retried_purchase_receipt_target_does_not_create_another_receipt() -> No
     assert result["cantidades_actualizadas"] is False
     assert result["id_recepcion"] is None
     assert not any("INSERT INTO compras.recepciones_compra" in sql for sql, _ in db.statements)
+
+
+def test_purchase_receipt_stock_increment_is_partitioned_and_idempotent() -> None:
+    db = FakeDatabaseSession(
+        FakeResult({"id_producto": 101}),
+        FakeResult(),
+        FakeResult(),
+        FakeResult(),
+        FakeResult(
+            {
+                "id_recepcion": 44,
+                "id_orden_compra": 9,
+                "id_sede": 7,
+                "id_almacen": 70,
+                "id_producto": 101,
+                "cantidad_delta": 2,
+                "cantidad_acumulada": 2,
+            }
+        ),
+    )
+
+    result = register_purchase_receipt_stock(
+        db,
+        id_recepcion=44,
+        id_orden_compra=9,
+        id_sede=7,
+        id_almacen=70,
+        products=[
+            {
+                "id_producto": 101,
+                "cantidad_delta": 2,
+                "cantidad_acumulada": 2,
+            }
+        ],
+    )
+
+    assert result["productos_aplicados"] == [
+        {
+            "id_producto": 101,
+            "cantidad_delta": 2,
+            "cantidad_acumulada": 2,
+        }
+    ]
+    stock_insert = next(
+        (sql, parameters)
+        for sql, parameters in db.statements
+        if "INSERT INTO inventarios.inventarios" in sql
+    )
+    assert stock_insert[1]["id_sede"] == 7
+    assert stock_insert[1]["id_almacen"] == 70
+    assert stock_insert[1]["cantidad_delta"] == 2
+
+    retried = FakeDatabaseSession(
+        FakeResult(),
+        FakeResult(
+            {
+                "id_recepcion": 44,
+                "id_orden_compra": 9,
+                "id_sede": 7,
+                "id_almacen": 70,
+                "id_producto": 101,
+                "cantidad_delta": 2,
+                "cantidad_acumulada": 2,
+            }
+        ),
+    )
+    retry_result = register_purchase_receipt_stock(
+        retried,
+        id_recepcion=44,
+        id_orden_compra=9,
+        id_sede=7,
+        id_almacen=70,
+        products=[
+            {
+                "id_producto": 101,
+                "cantidad_delta": 2,
+                "cantidad_acumulada": 2,
+            }
+        ],
+    )
+    assert retry_result["productos_aplicados"] == []
+    assert retry_result["productos_ya_aplicados"][0]["cantidad_delta"] == 2
 
 
 def test_transfer_cannot_be_dispatched_twice() -> None:

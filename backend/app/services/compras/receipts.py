@@ -17,6 +17,7 @@ from app.services.compras.repositories import (
 from app.services.compras.site_scope import (
     authorize_warehouse,
     authorized_warehouse_ids,
+    bearer_token,
 )
 from app.services.compras.schemas import (
     PurchaseReceiptCreate,
@@ -27,6 +28,8 @@ from app.services.compras.schemas import (
 )
 from app.shared.transactions import set_local_transaction_timeouts
 from app.shared.audit import set_audit_details
+from app.shared.clients import request_service
+from app.shared.exceptions import RemoteServiceError
 
 router = APIRouter(prefix="/receipts", tags=["Recepciones"])
 
@@ -49,7 +52,7 @@ def add_purchase_receipt(
         if order is None:
             db.rollback()
             raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
-        authorize_warehouse(
+        warehouse = authorize_warehouse(
             request,
             current_user,
             order["id_almacen_destino"],
@@ -66,6 +69,37 @@ def add_purchase_receipt(
         if row is None:
             db.rollback()
             raise HTTPException(status_code=404, detail="Orden de compra no encontrada")
+        if row["cantidades_actualizadas"]:
+            try:
+                inventory_result = request_service(
+                    "inventarios",
+                    "POST",
+                    "/stock/purchase-receipts",
+                    bearer_token=bearer_token(request),
+                    json_body={
+                        "id_recepcion": row["id_recepcion"],
+                        "id_orden_compra": id_orden_compra,
+                        "id_sede": warehouse["id_sede"],
+                        "id_almacen": order["id_almacen_destino"],
+                        "productos": row["productos_actualizados"],
+                    },
+                )
+            except RemoteServiceError as error:
+                db.rollback()
+                raise HTTPException(
+                    status_code=503 if error.status_code >= 500 else 502,
+                    detail="No fue posible actualizar las existencias en Inventarios",
+                ) from None
+            if (
+                not isinstance(inventory_result, dict)
+                or inventory_result.get("id_orden_compra") != id_orden_compra
+                or inventory_result.get("id_almacen") != order["id_almacen_destino"]
+            ):
+                db.rollback()
+                raise HTTPException(
+                    status_code=502,
+                    detail="Inventarios devolvió una respuesta inválida",
+                )
         db.commit()
     except ValueError as error:
         db.rollback()

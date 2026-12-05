@@ -17,8 +17,10 @@ vi.mock('../lib/api', () => ({
   USER_KEY: 'retail.user',
 }))
 
-function makeToken(permissions: string[]) {
-  const payload = btoa(JSON.stringify({ permissions }))
+function makeToken(permissions?: string[], roles: string[] = []) {
+  const claims: { permissions?: string[]; roles: string[] } = { roles }
+  if (permissions !== undefined) claims.permissions = permissions
+  const payload = btoa(JSON.stringify(claims))
     .replace(/=/g, '')
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
@@ -117,6 +119,102 @@ describe('AuthProvider permission state', () => {
     expect(permissionsFromToken(null)).toEqual([])
     expect(permissionsFromToken('invalid.token.value')).toEqual([])
     expect(permissionsFromToken(makeToken([]))).toEqual([])
+  })
+
+  it('honors the backend general-administrator role when permissions are empty', async () => {
+    sessionStorage.setItem('retail.access-token', makeToken([], ['administrador_general']))
+    sessionStorage.setItem('retail.user', JSON.stringify({
+      id_usuario: 1,
+      id_empleado: 1,
+      nombre_usuario: 'administrador',
+      nombre_completo: 'Administradora',
+      cargo: 'Gerente general',
+      id_sede: 1,
+    }))
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SessionProbe />
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('Sesión lista')
+    expect(screen.getByText('Ventas permitidas')).toBeTruthy()
+    expect(permissionsFromToken(makeToken([], ['administrador_general']))).toEqual(['*'])
+  })
+
+  it('hydrates a stored legacy session from the effective permissions returned by the backend', async () => {
+    sessionStorage.setItem('retail.access-token', makeToken(undefined, ['empleado_ventas']))
+    sessionStorage.setItem('retail.user', JSON.stringify({
+      id_usuario: 2,
+      id_empleado: 2,
+      nombre_usuario: 'maria.cardenas',
+      nombre_completo: 'María Fernanda Cárdenas Ruiz',
+      cargo: 'Gerente General',
+      id_sede: 3,
+    }))
+    mockGet.mockResolvedValue({
+      data: {
+        id_usuario: 2,
+        id_empleado: 2,
+        nombre_usuario: 'maria.cardenas',
+        nombre_completo: 'María Fernanda Cárdenas Ruiz',
+        cargo: 'Gerente General',
+        id_sede: 3,
+        correo: 'maria.cardenas@example.test',
+        roles: ['empleado_ventas'],
+        permissions: [P.salesRead],
+      },
+    })
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SessionProbe />
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('Sesión lista')
+    expect(screen.getByText('Ventas permitidas')).toBeTruthy()
+  })
+
+  it('does not grant access when the backend reports an empty permission list', async () => {
+    sessionStorage.setItem('retail.access-token', makeToken(undefined, ['empleado_ventas']))
+    sessionStorage.setItem('retail.user', JSON.stringify({
+      id_usuario: 1,
+      id_empleado: 1,
+      nombre_usuario: 'sin-permisos',
+      nombre_completo: 'Usuario sin permisos',
+      cargo: 'Prueba',
+      id_sede: 1,
+    }))
+    mockGet.mockResolvedValue({
+      data: {
+        id_usuario: 1,
+        id_empleado: 1,
+        nombre_usuario: 'sin-permisos',
+        nombre_completo: 'Usuario sin permisos',
+        cargo: 'Prueba',
+        id_sede: 1,
+        correo: null,
+        roles: ['empleado_ventas'],
+        permissions: [],
+      },
+    })
+
+    render(
+      <MemoryRouter>
+        <AuthProvider>
+          <SessionProbe />
+        </AuthProvider>
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('Sesión lista')
+    expect(screen.getByText('Ventas ocultas')).toBeTruthy()
   })
 
   it('verifies a stored session once, reuses it across navigation, and verifies again after remount', async () => {

@@ -1,5 +1,5 @@
 import { ArrowDownToLine, Eye, PackagePlus, Plus, RefreshCw, XCircle } from 'lucide-react'
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { api, errorMessage } from '../../lib/api'
 import { displayDate } from '../../lib/format'
@@ -15,6 +15,30 @@ import { RBAC_PERMISSIONS } from '../../auth/permissions'
 type Row = Record<string, unknown>
 type TransferLine = { id_transferencia: number; id_producto: number; cantidad_enviada: number; cantidad_recibida: number | null }
 type Product = { id_producto: number; nombre: string; sku: string; estado: string }
+
+function normalizeProductId(value: unknown): number | null {
+  if (typeof value !== 'number' && typeof value !== 'string') return null
+  if (typeof value === 'string' && !value.trim()) return null
+  const id = Number(value)
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+function ProductIdentity({
+  id,
+  name,
+  loading,
+}: {
+  id: number
+  name?: string | null
+  loading: boolean
+}) {
+  return (
+    <span className="inventory-product">
+      <strong>{name || (loading ? 'Cargando nombre…' : 'Nombre no disponible')}</strong>
+      <small>ID: {id}</small>
+    </span>
+  )
+}
 
 const stockFilters: FieldDefinition[] = [
   { name: 'id_sede', label: 'Sede', type: 'select', remote: { service: 'organizacion', path: '/sedes', value: 'id_sede', label: 'nombre', params: { estado: 'activo' } } },
@@ -34,10 +58,103 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
   const [modal, setModal] = useState<'adjust' | 'createTransfer' | 'transferDetails' | 'receive' | null>(null)
   const [selectedTransfer, setSelectedTransfer] = useState<Row | null>(null)
   const [transferLines, setTransferLines] = useState<TransferLine[]>([])
+  const [productNames, setProductNames] = useState<Record<number, string | null>>({})
+  const [productNamesLoading, setProductNamesLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [adjustFields, setAdjustFields] = useState({ id_almacen: '', id_producto: '' })
+  const productNameCache = useRef(new Map<number, string | null>())
+  const attemptedProductIds = useRef(new Set<number>())
   const limit = 20
   const reportError = useCallback((text: string) => setNotice({ kind: 'error', text }), [])
+
+  const resolveProductNames = useCallback(async (productIds: number[]) => {
+    const ids = [...new Set(
+      productIds
+        .map(normalizeProductId)
+        .filter((id): id is number => id !== null),
+    )]
+    const pendingIds = ids.filter((id) =>
+      !productNameCache.current.has(id) && !attemptedProductIds.current.has(id),
+    )
+    if (!pendingIds.length) return
+
+    pendingIds.forEach((id) => attemptedProductIds.current.add(id))
+    setProductNamesLoading(true)
+    const unresolvedIds = new Set(pendingIds)
+
+    async function loadCatalogPages(estado: Product['estado']): Promise<boolean> {
+      let offset = 0
+      while (unresolvedIds.size) {
+        const { data } = await api.catalogo.get<Product[]>('/products', {
+          params: { estado, limit: 100, offset },
+        })
+        if (!Array.isArray(data)) return false
+        if (data.length === 0) return true
+
+        data.forEach((product) => {
+          const id = normalizeProductId(product.id_producto)
+          if (id === null) return
+          const name = product.nombre?.trim()
+          if (name) productNameCache.current.set(id, name)
+          unresolvedIds.delete(id)
+        })
+
+        if (!unresolvedIds.size) return true
+        const lastId = normalizeProductId(data[data.length - 1]?.id_producto)
+        let highestUnresolvedId = 0
+        unresolvedIds.forEach((id) => {
+          if (id > highestUnresolvedId) highestUnresolvedId = id
+        })
+        // The catalog orders by ID, so later pages cannot contain these IDs after this point.
+        if (data.length < 100 || (lastId !== null && lastId >= highestUnresolvedId)) return true
+        offset += 100
+      }
+      return true
+    }
+
+    try {
+      let catalogListingsAvailable = true
+      try {
+        catalogListingsAvailable = await loadCatalogPages('activo')
+      } catch {
+        catalogListingsAvailable = false
+      }
+      if (unresolvedIds.size) {
+        try {
+          catalogListingsAvailable = (
+            await loadCatalogPages('inactivo')
+          ) && catalogListingsAvailable
+        } catch {
+          catalogListingsAvailable = false
+        }
+      }
+
+      const missingIds = [...unresolvedIds]
+      if (!catalogListingsAvailable && missingIds.length) {
+        const results = await Promise.allSettled(
+          missingIds.map((id) => api.catalogo.get<Product>(`/products/${id}`)),
+        )
+        results.forEach((result, index) => {
+          const id = missingIds[index]
+          const resolvedId = result.status === 'fulfilled'
+            ? normalizeProductId(result.value.data.id_producto)
+            : null
+          const name = result.status === 'fulfilled'
+            ? result.value.data.nombre?.trim()
+            : undefined
+          if (resolvedId === id && name) {
+            productNameCache.current.set(id, name)
+          }
+        })
+      }
+    } finally {
+      pendingIds.forEach((id) => {
+        if (!productNameCache.current.has(id)) productNameCache.current.set(id, null)
+      })
+      setProductNames(Object.fromEntries(productNameCache.current))
+      setProductNamesLoading(false)
+    }
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -52,14 +169,16 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
         Object.entries(applied).forEach(([key, value]) => { if (value) params[key] = value })
       }
       const { data } = await api.inventarios.get<Row[]>(path, { params })
-      setRows(Array.isArray(data) ? data : [])
+      const inventoryRows = Array.isArray(data) ? data : []
+      setRows(inventoryRows)
+      await resolveProductNames(inventoryRows.map((row) => Number(row.id_producto)))
     } catch (error) {
       setRows([])
       setNotice({ kind: 'error', text: errorMessage(error) })
     } finally {
       setLoading(false)
     }
-  }, [applied, offset, view])
+  }, [applied, offset, resolveProductNames, view])
 
   useEffect(() => { void load() }, [load])
 
@@ -75,6 +194,7 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
     try {
       const { data } = await api.inventarios.get<TransferLine[]>(`/transfers/${row.id_transferencia}/details`)
       setTransferLines(data)
+      await resolveProductNames(data.map((line) => line.id_producto))
     } catch (error) {
       setTransferLines([])
       setNotice({ kind: 'error', text: errorMessage(error) })
@@ -87,6 +207,7 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
       const { data } = await api.inventarios.get<TransferLine[]>(`/transfers/${row.id_transferencia}/details`)
       setTransferLines(data)
       setModal('receive')
+      await resolveProductNames(data.map((line) => line.id_producto))
     } catch (error) {
       setTransferLines([])
       setNotice({ kind: 'error', text: errorMessage(error) })
@@ -183,7 +304,20 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
     : [
       { key: 'id_sede', label: 'Sede' },
       { key: 'id_almacen', label: 'Almacén' },
-      { key: 'id_producto', label: 'Producto' },
+      {
+        key: 'id_producto',
+        label: 'Producto',
+        render: (row) => {
+          const id = Number(row.id_producto)
+          return (
+            <ProductIdentity
+              id={id}
+              name={productNames[id]}
+              loading={productNamesLoading && productNames[id] === undefined}
+            />
+          )
+        },
+      },
       { key: 'existencia_actual', label: 'Existencia' },
       { key: 'stock_minimo', label: 'Mínimo' },
       { key: 'fecha_actualizacion', label: 'Actualizado', render: (row) => displayDate(row.fecha_actualizacion) },
@@ -231,7 +365,7 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
       <DataTable
         columns={columns}
         rows={rows}
-        loading={loading}
+        loading={loading || productNamesLoading}
         offset={offset}
         limit={limit}
         canNext={rows.length === limit}
@@ -263,11 +397,25 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
         <Modal title={`Transferencia #${selectedTransfer.id_transferencia}`} description="Unidades enviadas y acumulado recibido." onClose={() => setModal(null)}>
           <DataTable
             columns={[
-              { key: 'id_producto', label: 'Producto' },
+              {
+                key: 'id_producto',
+                label: 'Producto',
+                render: (row) => {
+                  const id = Number(row.id_producto)
+                  return (
+                    <ProductIdentity
+                      id={id}
+                      name={productNames[id]}
+                      loading={productNamesLoading && productNames[id] === undefined}
+                    />
+                  )
+                },
+              },
               { key: 'cantidad_enviada', label: 'Enviado' },
               { key: 'cantidad_recibida', label: 'Recibido', render: (row) => String(row.cantidad_recibida ?? 0) },
             ]}
             rows={transferLines as unknown as Row[]}
+            loading={productNamesLoading}
           />
           {canOperateInventory && selectedTransfer.estado === 'despachada' && <div className="form-actions"><button type="button" className="button button-primary" onClick={() => setModal('receive')}><PackagePlus size={16} /> Registrar recepción</button></div>}
         </Modal>
@@ -277,7 +425,14 @@ export function InventoryPage({ view = 'stock' }: { view?: 'stock' | 'alerts' | 
           <form className="receive-list" onSubmit={(event) => void submitReceive(event)}>
             {transferLines.map((line) => (
               <label className="receive-line" key={line.id_producto}>
-                <span>Producto {line.id_producto}<small>Enviado {line.cantidad_enviada} · recibido {line.cantidad_recibida ?? 0}</small></span>
+                <span>
+                  <ProductIdentity
+                    id={line.id_producto}
+                    name={productNames[line.id_producto]}
+                    loading={productNamesLoading && productNames[line.id_producto] === undefined}
+                  />
+                  <small>Enviado {line.cantidad_enviada} · recibido {line.cantidad_recibida ?? 0}</small>
+                </span>
                 <input type="number" name={`received-${line.id_producto}`} min={line.cantidad_recibida ?? 0} max={line.cantidad_enviada} defaultValue={line.cantidad_recibida ?? 0} required />
               </label>
             ))}

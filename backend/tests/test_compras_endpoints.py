@@ -88,7 +88,7 @@ def test_supplier_create_returns_only_supplier_fields(
             headers={"Authorization": f"Bearer {auth_token}"},
         )
 
-    assert response.status_code == 201
+    assert response.status_code == 201, response.text
     assert response.json() == supplier
     assert db.statements[0][1]["identificacion"] == "SUP-8"
     assert db.commits == 1
@@ -145,6 +145,8 @@ def test_product_supplier_write_checks_catalog_service(
         response = client.put(
             "/product-suppliers/4/8",
             json={
+                "id_producto": 4,
+                "id_proveedor": 8,
                 "costo_referencia": "25.50",
                 "plazo_entrega_dias": 3,
                 "estado": "activo",
@@ -152,9 +154,11 @@ def test_product_supplier_write_checks_catalog_service(
             headers={"Authorization": f"Bearer {auth_token}"},
         )
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     assert calls == [("catalogo", "GET", "/products/4")]
     assert "ON CONFLICT (id_producto, id_proveedor)" in db.statements[2][0]
+    assert db.statements[2][1]["id_producto"] == 4
+    assert db.statements[2][1]["id_proveedor"] == 8
     assert db.commits == 1
 
 
@@ -194,6 +198,146 @@ def test_purchase_order_listing_is_scoped_to_claimed_site(
     query, parameters = db.statements[0]
     assert "id_almacen_destino IN (:warehouse_0)" in query
     assert parameters["warehouse_0"] == 70
+
+
+def test_purchase_receipt_calls_inventory_with_destination_and_delta(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    order = {
+        "id_orden_compra": 10,
+        "id_proveedor": 8,
+        "id_almacen_destino": 70,
+        "id_empleado_creador": 3,
+        "fecha_orden": "2026-01-01T10:00:00",
+        "fecha_estimada": "2026-01-05",
+        "estado": "pendiente",
+    }
+    detail_before = {
+        "id_orden_compra": 10,
+        "id_producto": 101,
+        "cantidad_solicitada": 5,
+        "cantidad_recibida": 0,
+        "cantidad_pendiente": 5,
+    }
+    receipt = {
+        "id_recepcion": 44,
+        "id_orden_compra": 10,
+        "fecha_recepcion": "2026-01-02T10:00:00",
+        "estado": "procesada",
+    }
+    db = FakeDatabaseSession(
+        FakeResult(),
+        FakeResult(),
+        FakeResult([order]),
+        FakeResult([detail_before]),
+        FakeResult([order]),
+        FakeResult([detail_before]),
+        FakeResult([receipt]),
+        FakeResult(),
+        FakeResult(),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_compras_db, lambda: db)
+    monkeypatch.setattr(
+        "app.services.compras.site_scope.request_service",
+        lambda *_args, **_kwargs: {
+            "id_almacen": 70,
+            "id_sede": 7,
+            "estado": "activo",
+        },
+    )
+    inventory_calls = []
+
+    def fake_inventory(service, method, path, **kwargs):
+        inventory_calls.append((service, method, path, kwargs))
+        return {
+            "id_recepcion": 44,
+            "id_orden_compra": 10,
+            "id_sede": 7,
+            "id_almacen": 70,
+        }
+
+    monkeypatch.setattr(
+        "app.services.compras.receipts.request_service",
+        fake_inventory,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/receipts/purchase-orders/10",
+            json={"productos": [{"id_producto": 101, "cantidad_total_recibida": 2}]},
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 201
+    assert len(inventory_calls) == 1
+    assert inventory_calls[0][:3] == (
+        "inventarios",
+        "POST",
+        "/stock/purchase-receipts",
+    )
+    payload = inventory_calls[0][3]["json_body"]
+    assert payload["id_almacen"] == 70
+    assert payload["id_sede"] == 7
+    assert payload["productos"] == [
+        {
+            "id_producto": 101,
+            "cantidad_delta": 2,
+            "cantidad_acumulada": 2,
+        }
+    ]
+    assert db.commits == 1
+
+
+def test_purchase_receipt_retry_does_not_call_inventory(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_token: str,
+) -> None:
+    order = {
+        "id_orden_compra": 10,
+        "id_almacen_destino": 70,
+        "estado": "recibida_parcial",
+    }
+    detail = {
+        "id_orden_compra": 10,
+        "id_producto": 101,
+        "cantidad_solicitada": 5,
+        "cantidad_recibida": 2,
+        "cantidad_pendiente": 3,
+    }
+    db = FakeDatabaseSession(
+        FakeResult(),
+        FakeResult(),
+        FakeResult([order]),
+        FakeResult([detail]),
+        FakeResult([order]),
+        FakeResult([detail]),
+    )
+    monkeypatch.setitem(app.dependency_overrides, get_compras_db, lambda: db)
+    monkeypatch.setattr(
+        "app.services.compras.site_scope.request_service",
+        lambda *_args, **_kwargs: {
+            "id_almacen": 70,
+            "id_sede": 7,
+            "estado": "activo",
+        },
+    )
+    inventory_calls = []
+    monkeypatch.setattr(
+        "app.services.compras.receipts.request_service",
+        lambda *args, **kwargs: inventory_calls.append((args, kwargs)),
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/receipts/purchase-orders/10",
+            json={"productos": [{"id_producto": 101, "cantidad_total_recibida": 2}]},
+            headers={"Authorization": f"Bearer {auth_token}"},
+        )
+
+    assert response.status_code == 200
+    assert inventory_calls == []
+    assert db.commits == 1
 
 
 def test_purchase_order_creation_rejects_another_site_warehouse(

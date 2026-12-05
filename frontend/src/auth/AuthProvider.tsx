@@ -38,10 +38,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY))
   const [user, setUser] = useState<AuthUser | null>(readStoredUser)
+  const [permissions, setPermissions] = useState<string[]>(() => permissionsFromToken(token))
   const [ready, setReady] = useState(false)
   const navigateRef = useRef(navigate)
   const initialTokenRef = useRef(token)
-  const initialVerificationRef = useRef<Promise<AuthUser & { correo: string | null }> | null>(null)
+  const initialVerificationRef = useRef<Promise<
+    AuthUser & { correo: string | null; roles?: string[]; permissions?: string[] }
+  > | null>(null)
   const sessionClearedRef = useRef(false)
 
   const clearSession = useCallback((expired: boolean) => {
@@ -51,6 +54,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionStorage.removeItem(USER_KEY)
     setToken(null)
     setUser(null)
+    setPermissions([])
     setReady(true)
     navigateRef.current('/login', {
       replace: true,
@@ -84,7 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         if (!initialVerificationRef.current) {
           initialVerificationRef.current = api.identidad
-            .get<AuthUser & { correo: string | null }>('/auth/me')
+            .get<AuthUser & { correo: string | null; roles?: string[]; permissions?: string[] }>('/auth/me')
             .then(({ data }) => data)
         }
         const data = await initialVerificationRef.current
@@ -97,6 +101,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             cargo: data.cargo,
             id_sede: data.id_sede,
           })
+          setPermissions(
+            Array.isArray(data.permissions)
+              ? data.permissions
+              : permissionsFromToken(initialTokenRef.current),
+          )
           sessionStorage.setItem(USER_KEY, JSON.stringify(data))
         }
       } catch {
@@ -115,6 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionStorage.removeItem(USER_KEY)
     setToken(null)
     setUser(null)
+    setPermissions([])
     setReady(false)
     try {
       const { data } = await api.identidad.post<{ access_token: string; user: AuthUser }>(
@@ -125,20 +135,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       sessionStorage.setItem(USER_KEY, JSON.stringify(data.user))
       setToken(data.access_token)
       setUser(data.user)
+      setPermissions(permissionsFromToken(data.access_token))
       setReady(true)
     } catch (error) {
       sessionStorage.removeItem(TOKEN_KEY)
       sessionStorage.removeItem(USER_KEY)
       setToken(null)
       setUser(null)
+      setPermissions([])
       setReady(true)
       throw new Error(errorMessage(error))
     }
   }, [])
 
-  const permissions = useMemo(() => permissionsFromToken(token), [token])
   const hasPermission = useCallback(
-    (permission: string) => ready && token !== null && permissions.includes(permission),
+    (permission: string) => ready && token !== null
+      && (permissions.includes(permission) || permissions.includes('*')),
     [permissions, ready, token],
   )
 

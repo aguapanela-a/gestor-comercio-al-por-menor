@@ -195,13 +195,13 @@ La cuenta general y las cuentas por sede mantienen las asignaciones de rol:
 
 | Sede | Nombre | Cuentas |
 | ---: | --- | --- |
-| 1 | Norte / Bogotá | Administrador, almacén, compras, ventas, consulta |
-| 2 | Sur / Cali | Administrador, almacén, compras, ventas, consulta |
-| 3 | Centro / Medellín | Administrador, almacén, compras, ventas, consulta |
-| 4 | Distribución | Administrador, almacén, compras, ventas, consulta |
-| 6 | Catatumbo | Administrador, almacén, compras, ventas, consulta |
-| 7 | Occidente / Pereira | Administrador, almacén, compras, ventas, consulta |
-| 8 | Oriente / Bucaramanga | Administrador, almacén, compras, ventas, consulta |
+| 1 | Norte / Bogotá | Administrador de sede, almacén, compras, ventas, consulta |
+| 2 | Sur / Cali | Administrador de sede, almacén, compras, ventas, consulta |
+| 3 | Centro / Medellín | Administrador de sede, almacén, compras, ventas, consulta |
+| 4 | Distribución | Administrador de sede, almacén, compras, ventas, consulta |
+| 6 | Catatumbo | Administrador de sede, almacén, compras, ventas, consulta |
+| 7 | Occidente / Pereira | Administrador de sede, almacén, compras, ventas, consulta |
+| 8 | Oriente / Bucaramanga | Administrador de sede, almacén, compras, ventas, consulta |
 
 Ejemplo para obtener un JWT usando el nombre de usuario que muestra el
 directorio:

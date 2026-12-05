@@ -124,7 +124,7 @@ def get_audit_service_claims(
 def receive_audit_event(
     event: AuditEvent,
     claims: dict[str, Any] = Depends(get_audit_service_claims),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> dict[str, Any]:
     if (
         claims.get("service") != event.microservicio

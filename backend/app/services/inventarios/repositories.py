@@ -43,6 +43,144 @@ def list_inventory(
     return [dict(row) for row in rows]
 
 
+def register_purchase_receipt_stock(
+    db: Session,
+    *,
+    id_recepcion: int,
+    id_orden_compra: int,
+    id_sede: int,
+    id_almacen: int,
+    products: list[dict[str, int]],
+) -> dict[str, Any]:
+    applied: list[dict[str, int]] = []
+    already_applied: list[dict[str, int]] = []
+
+    for product in sorted(products, key=lambda item: item["id_producto"]):
+        idempotency_key = (
+            f"purchase:{id_orden_compra}:{product['id_producto']}:"
+            f"{product['cantidad_acumulada']}"
+        )
+        inserted = db.execute(
+            text("""
+                INSERT INTO inventarios.aplicaciones_recepcion_compra (
+                    clave_idempotencia,
+                    id_recepcion,
+                    id_orden_compra,
+                    id_sede,
+                    id_almacen,
+                    id_producto,
+                    cantidad_delta,
+                    cantidad_acumulada
+                )
+                VALUES (
+                    :clave_idempotencia,
+                    :id_recepcion,
+                    :id_orden_compra,
+                    :id_sede,
+                    :id_almacen,
+                    :id_producto,
+                    :cantidad_delta,
+                    :cantidad_acumulada
+                )
+                ON CONFLICT (clave_idempotencia) DO NOTHING
+                RETURNING id_producto
+            """),
+            {
+                "clave_idempotencia": idempotency_key,
+                "id_recepcion": id_recepcion,
+                "id_orden_compra": id_orden_compra,
+                "id_sede": id_sede,
+                "id_almacen": id_almacen,
+                "id_producto": product["id_producto"],
+                "cantidad_delta": product["cantidad_delta"],
+                "cantidad_acumulada": product["cantidad_acumulada"],
+            },
+        ).scalar_one_or_none()
+
+        if inserted is None:
+            existing = db.execute(
+                text("""
+                    SELECT id_recepcion, id_orden_compra, id_sede, id_almacen,
+                           id_producto, cantidad_delta, cantidad_acumulada
+                    FROM inventarios.aplicaciones_recepcion_compra
+                    WHERE clave_idempotencia = :clave_idempotencia
+                """),
+                {"clave_idempotencia": idempotency_key},
+            ).mappings().one()
+            if (
+                existing["id_orden_compra"] != id_orden_compra
+                or existing["id_sede"] != id_sede
+                or existing["id_almacen"] != id_almacen
+                or existing["id_producto"] != product["id_producto"]
+                or existing["cantidad_delta"] != product["cantidad_delta"]
+                or existing["cantidad_acumulada"] != product["cantidad_acumulada"]
+            ):
+                raise ValueError(
+                    "La recepción ya fue aplicada con datos diferentes"
+                )
+            already_applied.append(product)
+            continue
+
+        stock = db.execute(
+            text("""
+                SELECT existencia_actual
+                FROM inventarios.inventarios
+                WHERE id_sede = :id_sede
+                  AND id_almacen = :id_almacen
+                  AND id_producto = :id_producto
+                FOR UPDATE
+            """),
+            {
+                "id_sede": id_sede,
+                "id_almacen": id_almacen,
+                "id_producto": product["id_producto"],
+            },
+        ).mappings().first()
+
+        if stock is None:
+            db.execute(
+                text("""
+                    INSERT INTO inventarios.inventarios
+                        (id_almacen, id_producto, id_sede, existencia_actual)
+                    VALUES
+                        (:id_almacen, :id_producto, :id_sede, :cantidad_delta)
+                """),
+                {
+                    "id_almacen": id_almacen,
+                    "id_producto": product["id_producto"],
+                    "id_sede": id_sede,
+                    "cantidad_delta": product["cantidad_delta"],
+                },
+            )
+        else:
+            db.execute(
+                text("""
+                    UPDATE inventarios.inventarios
+                    SET existencia_actual = existencia_actual + :cantidad_delta,
+                        fecha_actualizacion = CURRENT_TIMESTAMP
+                    WHERE id_sede = :id_sede
+                      AND id_almacen = :id_almacen
+                      AND id_producto = :id_producto
+                """),
+                {
+                    "id_sede": id_sede,
+                    "id_almacen": id_almacen,
+                    "id_producto": product["id_producto"],
+                    "cantidad_delta": product["cantidad_delta"],
+                },
+            )
+        applied.append(product)
+
+    return {
+        "id_recepcion": id_recepcion,
+        "id_orden_compra": id_orden_compra,
+        "id_sede": id_sede,
+        "id_almacen": id_almacen,
+        "productos_aplicados": applied,
+        "productos_ya_aplicados": already_applied,
+    }
+
+
 def adjust_inventory(
     db: Session,
     *,

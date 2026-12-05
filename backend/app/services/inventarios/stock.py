@@ -11,11 +11,13 @@ from app.services.inventarios.repositories import (
     adjust_inventory,
     dispatch_sales_order,
     list_inventory,
+    register_purchase_receipt_stock,
     register_sales_return,
     update_stock_minimum,
 )
 from app.services.inventarios.schemas import (
     InventoryResponse,
+    PurchaseReceiptCreate,
     SalesDispatchCreate,
     SalesReturnCreate,
     StockAdjustment,
@@ -122,6 +124,71 @@ def read_stock(
         InventoryResponse.model_validate(row)
         for row in rows
     ]
+
+
+@router.post("/purchase-receipts", status_code=status.HTTP_200_OK)
+def register_purchase_receipt(
+    data: PurchaseReceiptCreate,
+    request: Request,
+    current_user: dict = Depends(get_current_user),
+    db: Session = Depends(get_inventarios_db),
+) -> dict:
+    authorize_site_access(current_user, data.id_sede)
+    warehouse = _validate_remote_resource(
+        request,
+        "organizacion",
+        f"/warehouses/{data.id_almacen}",
+        data.id_almacen,
+        "id_almacen",
+        require_active=True,
+    )
+    if warehouse.get("id_sede") != data.id_sede:
+        raise HTTPException(
+            status_code=422,
+            detail="El almacén no pertenece a la sede indicada",
+        )
+
+    try:
+        set_local_transaction_timeouts(db)
+        result = register_purchase_receipt_stock(
+            db,
+            id_recepcion=data.id_recepcion,
+            id_orden_compra=data.id_orden_compra,
+            id_sede=data.id_sede,
+            id_almacen=data.id_almacen,
+            products=[
+                {
+                    "id_producto": item.id_producto,
+                    "cantidad_delta": item.cantidad_delta,
+                    "cantidad_acumulada": item.cantidad_acumulada,
+                }
+                for item in data.productos
+            ],
+        )
+        db.commit()
+    except ValueError as error:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="No fue posible aplicar la recepción de compra",
+        ) from None
+
+    set_audit_details(
+        request,
+        object_type="inventarios.recepciones_compra",
+        object_id=data.id_recepcion,
+        after=result,
+        details={
+            "operacion": "recepcion_compra",
+            "id_orden_compra": data.id_orden_compra,
+            "id_sede": data.id_sede,
+            "id_almacen": data.id_almacen,
+        },
+    )
+    return result
 
 
 @router.post(

@@ -117,6 +117,31 @@ class SalesDispatchCreate(BaseModel):
         return self
 
 
+class PurchaseReceiptItemInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id_producto: int = Field(gt=0)
+    cantidad_delta: int = Field(gt=0)
+    cantidad_acumulada: int = Field(gt=0)
+
+
+class PurchaseReceiptCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id_recepcion: int = Field(gt=0)
+    id_orden_compra: int = Field(gt=0)
+    id_sede: int = Field(gt=0)
+    id_almacen: int = Field(gt=0)
+    productos: list[PurchaseReceiptItemInput] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_products(self) -> "PurchaseReceiptCreate":
+        ids = [item.id_producto for item in self.productos]
+        if len(ids) != len(set(ids)):
+            raise ValueError("Cada producto debe aparecer una sola vez")
+        return self
+
+
 class SalesReturnCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

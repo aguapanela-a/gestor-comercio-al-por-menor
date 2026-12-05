@@ -48,6 +48,8 @@ class SupplierResponse(BaseModel):
 
 
 class ProductSupplierInput(PurchaseInput):
+    id_producto: int | None = Field(default=None, gt=0)
+    id_proveedor: int | None = Field(default=None, gt=0)
     costo_referencia: Decimal = Field(ge=0)
     plazo_entrega_dias: int = Field(ge=0)
     estado: ResourceState = "activo"

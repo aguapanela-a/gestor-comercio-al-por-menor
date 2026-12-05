@@ -32,7 +32,13 @@ export function permissionsFromToken(token: string | null): string[] {
     const binary = atob(padded)
     const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0))
     const payload: unknown = JSON.parse(new TextDecoder().decode(bytes))
-    if (payload === null || typeof payload !== 'object' || !('permissions' in payload)) return []
+    if (payload === null || typeof payload !== 'object') return []
+    if (
+      'roles' in payload
+      && Array.isArray(payload.roles)
+      && payload.roles.includes('administrador_general')
+    ) return ['*']
+    if (!('permissions' in payload)) return []
     const permissions = payload.permissions
     return Array.isArray(permissions)
       ? [...new Set(permissions.filter((permission): permission is string =>

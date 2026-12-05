@@ -704,19 +704,38 @@ LEFT JOIN ventas.detalle_pedido dp
 
 ### 6.1 Creación de tablas (DDL)
 
-Se crea el esquema `identidad` con tres tablas: `empleados`, con documento único y cargo, `usuarios`, con una única cuenta por empleado y su hash de contraseña, y `auditoria_accesos`, que registra por usuario la fecha, la acción y el objeto consultado. Los roles de base de datos no se almacenan como columna de `usuarios`: se crean con `CREATE ROLE` y se asignan con `GRANT` y `REVOKE`.
+Se crea el esquema `identidad` con las tablas `cargos`, `empleados`, `usuarios` y `auditoria_accesos`. `cargos` centraliza los cargos laborales, distintos de los roles de autorización RBAC; `empleados` conserva su cargo como texto con una llave foránea al catálogo y un documento numérico único de 8 a 10 dígitos. `usuarios` conserva una cuenta por empleado y su hash de contraseña. Los roles RBAC no se almacenan como columna de `usuarios`.
 
 ```sql
 --- creacion de tablas identidad ---
 
 CREATE SCHEMA IF NOT EXISTS identidad;
 
+CREATE TABLE IF NOT EXISTS identidad.cargos (
+    cargo VARCHAR(60) PRIMARY KEY
+);
+
+INSERT INTO identidad.cargos (cargo) VALUES
+    ('Auditor'),
+    ('Auxiliar de Abastecimiento y Logística'),
+    ('Auxiliar de Logística'),
+    ('Empleado de compras'),
+    ('Empleado de consulta'),
+    ('Empleado de ventas'),
+    ('Encargado de almacen'),
+    ('Gerente General'),
+    ('Responsable de Compras'),
+    ('Responsable de Inventario'),
+    ('Vendedor')
+ON CONFLICT (cargo) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS identidad.empleados (
     id_empleado     INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     id_sede         INTEGER      NOT NULL,
-    num_documento   VARCHAR(20)  NOT NULL UNIQUE,
+    num_documento   VARCHAR(20)  NOT NULL UNIQUE
+                    CHECK (num_documento ~ '^[0-9]{8,10}$'),
     nombre_completo VARCHAR(120) NOT NULL,
-    cargo           VARCHAR(60)  NOT NULL,
+    cargo           VARCHAR(60)  NOT NULL REFERENCES identidad.cargos (cargo),
     correo          VARCHAR(100),
     estado          VARCHAR(10)  NOT NULL CHECK (estado IN ('activo','inactivo'))
 );

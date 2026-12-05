@@ -84,7 +84,7 @@ def _validate_job_title(db: Session, cargo: str) -> None:
 
 @router.get("/job-titles", response_model=list[JobTitleResponse])
 def read_job_titles(
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> list[JobTitleResponse]:
     return [
         JobTitleResponse.model_validate(row)
@@ -104,7 +104,7 @@ def read_employees(
     q: Annotated[str | None, Query(min_length=1, max_length=120)] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> list[EmployeeResponse]:
     if id_sede is not None:
         authorize_site_access(current_user, id_sede)
@@ -129,7 +129,7 @@ def read_employees(
 def read_employee(
     id_empleado: Annotated[int, Path(gt=0)],
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> EmployeeResponse:
     row = get_employee(db, id_empleado)
     if row is None:
@@ -143,7 +143,7 @@ def add_employee(
     data: EmployeeCreate,
     request: Request,
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> EmployeeResponse:
     authorize_site_access(current_user, data.id_sede)
     _validate_site_reference(request, data.id_sede)
@@ -172,7 +172,7 @@ def edit_employee(
     data: EmployeeUpdate,
     request: Request,
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> EmployeeResponse:
     before = get_employee(db, id_empleado)
     if before is not None:
@@ -182,7 +182,13 @@ def edit_employee(
         raise HTTPException(status_code=422, detail="Los campos requeridos no aceptan null")
     if "id_sede" in values:
         authorize_site_access(current_user, values["id_sede"])
+        db.rollback()
         _validate_site_reference(request, values["id_sede"])
+        before = get_employee(db, id_empleado)
+        if before is None:
+            db.rollback()
+            raise HTTPException(status_code=404, detail="Empleado no encontrado")
+        authorize_site_access(current_user, before["id_sede"])
     if values.get("cargo") is not None:
         _validate_job_title(db, values["cargo"])
     try:
@@ -212,7 +218,7 @@ def deactivate_employee(
     id_empleado: Annotated[int, Path(gt=0)],
     request: Request,
     current_user: dict = Depends(get_current_user),
-    db: Session = Depends(get_identity_db),
+    db: Session = Depends(get_identity_db, scope="function"),
 ) -> None:
     before = get_employee(db, id_empleado)
     if before is not None:

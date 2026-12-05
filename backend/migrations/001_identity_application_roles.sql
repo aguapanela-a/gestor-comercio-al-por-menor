@@ -21,7 +21,7 @@ CREATE TABLE identidad.usuarios_roles (
 );
 
 INSERT INTO identidad.roles_aplicacion (codigo)
-VALUES ('auditor'), ('administrador')
+VALUES ('auditor')
 ON CONFLICT (codigo) DO NOTHING;
 
 COMMIT;

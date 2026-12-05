@@ -1,4 +1,5 @@
 from collections.abc import Generator
+from threading import Lock
 
 from sqlalchemy import Engine, URL, create_engine
 from sqlalchemy.orm import Session, sessionmaker
@@ -53,45 +54,48 @@ SERVICE_DATABASE_SETTINGS = {
 
 ENGINES: dict[str, Engine] = {}
 SESSION_FACTORIES: dict[str, sessionmaker[Session]] = {}
+_ENGINE_LOCK = Lock()
 
 
 def get_engine(service: str) -> Engine:
     if service not in SERVICE_DATABASE_SETTINGS:
         raise DatabaseConfigurationError(f"Servicio de base de datos desconocido: {service}")
 
-    if service not in ENGINES:
-        setting_names = SERVICE_DATABASE_SETTINGS[service]
-        values = [getattr(settings, name) for name in setting_names]
-        if any(not value for value in values):
-            missing = [
-                name.upper()
-                for name, value in zip(setting_names, values, strict=True)
-                if not value
-            ]
-            raise DatabaseConfigurationError(
-                f"Falta configuración de base de datos para {service}: {', '.join(missing)}"
-            )
+    with _ENGINE_LOCK:
+        if service not in ENGINES:
+            setting_names = SERVICE_DATABASE_SETTINGS[service]
+            values = [getattr(settings, name) for name in setting_names]
+            if any(not value for value in values):
+                missing = [
+                    name.upper()
+                    for name, value in zip(setting_names, values, strict=True)
+                    if not value
+                ]
+                raise DatabaseConfigurationError(
+                    f"Falta configuración de base de datos para {service}: "
+                    f"{', '.join(missing)}"
+                )
 
-        host, name, user, password = values
-        url = URL.create(
-            "postgresql+psycopg",
-            username=user,
-            password=password,
-            host=host,
-            port=settings.database_port,
-            database=name,
-        )
-        ENGINES[service] = create_engine(
-            url,
-            connect_args={"sslmode": settings.database_sslmode},
-            pool_pre_ping=True,
-            hide_parameters=True,
-        )
-        SESSION_FACTORIES[service] = sessionmaker(
-            bind=ENGINES[service],
-            autoflush=False,
-            autocommit=False,
-        )
+            host, name, user, password = values
+            url = URL.create(
+                "postgresql+psycopg",
+                username=user,
+                password=password,
+                host=host,
+                port=settings.database_port,
+                database=name,
+            )
+            ENGINES[service] = create_engine(
+                url,
+                connect_args={"sslmode": settings.database_sslmode},
+                pool_pre_ping=True,
+                hide_parameters=True,
+            )
+            SESSION_FACTORIES[service] = sessionmaker(
+                bind=ENGINES[service],
+                autoflush=False,
+                autocommit=False,
+            )
 
     return ENGINES[service]
 
